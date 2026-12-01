@@ -4,6 +4,7 @@ import { Check, ShieldAlert, AlertCircle } from 'lucide-react';
 
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
+import { PwaInstallBanner } from './components/PwaInstallBanner';
 import { OverviewStats } from './components/OverviewStats';
 import { ComplianceTaskManager } from './components/ComplianceTaskManager';
 import { ITRFilingsManager } from './components/ITRFilingsManager';
@@ -1641,6 +1642,8 @@ export function App() {
           </div>
         </main>
       </div>
+
+      <PwaInstallBanner />
 
       <CommandPalette
         isOpen={isCommandPaletteOpen}
