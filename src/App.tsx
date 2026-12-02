@@ -719,17 +719,27 @@ export function App() {
     showToast(`${newClient.tradeName} added`);
     addActivityLog('Client added', `${newClient.name} (${newClient.clientCode})`, newClient.name, 'Client');
     const res = await saveClientToDb(newClient);
-    if (!res.success || res.error) showToast(`Client was not saved: ${res.error}`, true);
+    if (!res.success || res.error) {
+      showToast(`Client was not saved: ${res.error}`, true);
+      return;
+    }
+
+    const realClientId = res.id || newClient.id;
+    const persistedClient = realClientId !== newClient.id ? { ...newClient, id: realClientId } : newClient;
+    if (realClientId !== newClient.id) {
+      setClients((prev) => prev.map((c) => (c.id === newClient.id ? persistedClient : c)));
+    }
 
     // Automatically add every active client to Debtors
-    if (newClient.status !== 'Archived' && !findDebtorForClient(debtors, newClient)) {
+    if (persistedClient.status !== 'Archived' && !findDebtorForClient(debtors, persistedClient)) {
       const excluded = readExcludedDebtorClients();
+      excluded.delete(persistedClient.id);
       excluded.delete(newClient.id);
       writeExcludedDebtorClients(excluded);
 
       const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
       const nextSNo = debtors.reduce((max, d) => Math.max(max, d.sNo || 0), 0) + 1;
-      const newDebtor = createDebtorFromClient(newClient, nextSNo, staffList, targetMonth, 0);
+      const newDebtor = createDebtorFromClient(persistedClient, nextSNo, staffList, targetMonth, 0);
       setDebtors((prev) => [...prev, newDebtor]);
       const dRes = await saveDebtorToDb(newDebtor);
       if (dRes.id && dRes.id !== newDebtor.id) {
@@ -766,7 +776,13 @@ export function App() {
     showToast(`Task added for ${newTask.tradeName}`);
     addActivityLog('Task added', `${newTask.filingType} for ${newTask.period}`, newTask.clientName, 'Task');
     const res = await saveTaskToDb(newTask);
-    if (!res.success || res.error) showToast(`Task was not saved: ${res.error}`, true);
+    if (!res.success || res.error) {
+      showToast(`Task was not saved: ${res.error}`, true);
+      return;
+    }
+    if (res.id && res.id !== newTask.id) {
+      setMonthlyTasks((prev) => prev.map((t) => (t.id === newTask.id ? { ...t, id: res.id! } : t)));
+    }
   };
 
   // ------------------------------------------------------- delete / archive (administrators only)
@@ -1671,8 +1687,25 @@ export function App() {
                   }
 
                   setMonthlyTasks((prev) => [...toCreate, ...prev]);
-                  await Promise.all(toCreate.map((task) => saveTaskToDb(task)));
-                  showToast(`Generated ${toCreate.length} monthly tasks for ${period}`);
+                  const savedResults = await Promise.all(
+                    toCreate.map(async (task) => ({ tempId: task.id, res: await saveTaskToDb(task) }))
+                  );
+                  const idMap = new Map(
+                    savedResults
+                      .filter((x) => x.res.success && x.res.id && x.res.id !== x.tempId)
+                      .map((x) => [x.tempId, x.res.id!])
+                  );
+                  if (idMap.size > 0) {
+                    setMonthlyTasks((prev) =>
+                      prev.map((t) => (idMap.has(t.id) ? { ...t, id: idMap.get(t.id)! } : t))
+                    );
+                  }
+                  const failedCount = savedResults.filter((x) => !x.res.success).length;
+                  if (failedCount > 0) {
+                    showToast(`Generated ${toCreate.length} tasks (${failedCount} failed to sync to cloud — check client links)`, true);
+                  } else {
+                    showToast(`Generated ${toCreate.length} monthly tasks for ${period}`);
+                  }
                   return toCreate.length;
                 }}
                 onClearGeneratedTasks={
