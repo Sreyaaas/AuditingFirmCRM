@@ -653,7 +653,11 @@ export function App() {
     setItrFilings((prev) => [record, ...prev]);
     showToast(`ITR added for ${record.clientName}`);
     addActivityLog('ITR added', `${record.itrForm} for ${record.assessmentYear}, due ${record.dueDate}`, record.clientName, 'Filing');
-    reportSave(await saveItrFilingToDb(record), 'ITR return');
+    const res = await saveItrFilingToDb(record);
+    reportSave(res, 'ITR return');
+    if (res.success && res.id && res.id !== record.id) {
+      setItrFilings((prev) => prev.map((i) => (i.id === record.id ? { ...i, id: res.id! } : i)));
+    }
   };
 
   const handleMarkGSTAsFiled = async (id: string, arn: string) => {
@@ -887,7 +891,11 @@ export function App() {
     setTickets((prev) => [newTicket, ...prev]);
     showToast(`Call ${newTicket.ticketNo} logged`);
     addActivityLog('Call logged', `${newTicket.ticketNo}: ${newTicket.subject}`, newTicket.clientName, 'Client');
-    reportSave(await saveTicketToDb(newTicket), 'Call');
+    const res = await saveTicketToDb(newTicket);
+    reportSave(res, 'Call');
+    if (res.success && res.id && res.id !== newTicket.id) {
+      setTickets((prev) => prev.map((t) => (t.id === newTicket.id ? { ...t, id: res.id! } : t)));
+    }
   };
 
   const handleAssignTicket = async (ticketId: string, staffId: string) => {

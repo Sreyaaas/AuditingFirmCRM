@@ -986,6 +986,7 @@ export const saveDebtorToDb = async (debtor: DebtorRecord): Promise<{ id?: strin
     .from('debtor_records')
     .select('id')
     .ilike('client_name', debtor.clientName.trim())
+    .limit(1)
     .maybeSingle();
 
   if (existing?.id) {

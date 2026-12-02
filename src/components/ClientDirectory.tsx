@@ -47,8 +47,12 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
   const [confirmDelete, setConfirmDelete] = useState<Client | null>(null);
   const itemsPerPage = 12;
 
-  // Auto-generate next sequential code e.g. C-007
-  const nextClientCode = `C-00${clients.length + 1}`;
+  // Auto-generate next sequential code without colliding with deleted/gap codes
+  const maxCodeNum = clients.reduce((max, c) => {
+    const m = /^C-(\d+)$/i.exec((c.clientCode || '').trim());
+    return m ? Math.max(max, parseInt(m[1], 10)) : max;
+  }, 0);
+  const nextClientCode = `C-${String(maxCodeNum + 1).padStart(3, '0')}`;
 
   const filteredClients = clients.filter((c) => {
     const archived = c.status === 'Archived';
