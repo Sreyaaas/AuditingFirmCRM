@@ -882,6 +882,7 @@ export const fetchDebtorsFromDb = async (): Promise<DebtorRecord[]> => {
       recalcDebtor({
         sNo: row.s_no || idx + 1,
         id: row.id,
+        clientId: row.client_id || undefined,
         clientName: row.client_name,
         phone: row.phone || '',
         entityType: row.entity_type || '',
@@ -901,6 +902,7 @@ export const fetchDebtorsFromDb = async (): Promise<DebtorRecord[]> => {
 
 const debtorPayload = (d: DebtorRecord) => ({
   ...(isUuid(d.id) ? { id: d.id } : {}),
+  ...(d.clientId && isUuid(d.clientId) ? { client_id: d.clientId } : {}),
   s_no: d.sNo,
   client_name: d.clientName,
   phone: d.phone,
@@ -913,18 +915,63 @@ const debtorPayload = (d: DebtorRecord) => ({
   updated_at: new Date().toISOString(),
 });
 
-/** Saves one debtor account (after a payment or bill). */
-export const saveDebtorToDb = async (debtor: DebtorRecord): Promise<{ error?: string }> => {
+/** Saves one debtor account (after a payment, bill, or client sync) and returns the persisted UUID if available. */
+export const saveDebtorToDb = async (debtor: DebtorRecord): Promise<{ id?: string; error?: string }> => {
   if (!isSupabaseConfigured()) {
     const list = readLocalList<DebtorRecord>(DEBTORS_LOCAL_KEY, SAMPLE_DEBTORS);
     writeLocalList(DEBTORS_LOCAL_KEY, [debtor, ...list.filter((d) => d.id !== debtor.id)].sort((a, b) => a.sNo - b.sNo));
-    return {};
+    return { id: debtor.id };
   }
   const payload = debtorPayload(debtor);
-  const { error } = isUuid(debtor.id)
-    ? await supabase.from('debtor_records').update(payload).eq('id', debtor.id)
-    : await supabase.from('debtor_records').insert(payload);
-  return error ? { error: error.message } : {};
+  if (isUuid(debtor.id)) {
+    const { error } = await supabase.from('debtor_records').update(payload).eq('id', debtor.id);
+    return error ? { error: error.message } : { id: debtor.id };
+  }
+
+  // Match by client_name (unique index on lower(client_name)) to avoid duplicate accounts
+  const { data: existing } = await supabase
+    .from('debtor_records')
+    .select('id')
+    .ilike('client_name', debtor.clientName.trim())
+    .maybeSingle();
+
+  if (existing?.id) {
+    const { error } = await supabase.from('debtor_records').update(payload).eq('id', existing.id);
+    return error ? { error: error.message } : { id: existing.id };
+  }
+
+  const { data: inserted, error } = await supabase
+    .from('debtor_records')
+    .insert(payload)
+    .select('id')
+    .single();
+  return error ? { error: error.message } : { id: inserted?.id };
+};
+
+/** Syncs a batch of newly created client debtor accounts into Supabase without overwriting existing ones. */
+export const syncMissingDebtorsToDb = async (debtors: DebtorRecord[]): Promise<{ debtors?: DebtorRecord[]; error?: string }> => {
+  if (debtors.length === 0) return {};
+  if (!isSupabaseConfigured()) {
+    const list = readLocalList<DebtorRecord>(DEBTORS_LOCAL_KEY, SAMPLE_DEBTORS);
+    const existingNames = new Set(list.map((d) => d.clientName.trim().toLowerCase()));
+    const toAdd = debtors.filter((d) => !existingNames.has(d.clientName.trim().toLowerCase()));
+    const merged = [...list, ...toAdd].sort((a, b) => a.sNo - b.sNo);
+    writeLocalList(DEBTORS_LOCAL_KEY, merged);
+    return { debtors: merged };
+  }
+
+  const { data: existing, error: readErr } = await supabase.from('debtor_records').select('id, client_name');
+  if (readErr) return { error: readErr.message };
+  const existingNames = new Set((existing || []).map((r: any) => String(r.client_name).trim().toLowerCase()));
+  const inserts = debtors
+    .filter((d) => !existingNames.has(d.clientName.trim().toLowerCase()))
+    .map((d) => debtorPayload(d));
+
+  if (inserts.length > 0) {
+    const { error } = await supabase.from('debtor_records').insert(inserts);
+    if (error) return { error: error.message };
+  }
+  return { debtors: await fetchDebtorsFromDb() };
 };
 
 /**
@@ -1000,6 +1047,8 @@ export const fetchBillingsFromDb = async (): Promise<OfficeBillingEntry[]> => {
       id: r.id,
       serialNo: r.serial_no,
       date: r.date || '',
+      clientId: r.client_id || undefined,
+      debtorId: r.debtor_id || undefined,
       clientName: r.client_name,
       natureOfService: r.nature_of_service || '',
       filingMonth: r.filing_month || '',
@@ -1007,10 +1056,20 @@ export const fetchBillingsFromDb = async (): Promise<OfficeBillingEntry[]> => {
       oopExpenses: Number(r.oop_expenses) || 0,
       rcm: Number(r.rcm) || undefined,
       taxAmount: Number(r.tax_amount) || undefined,
+      advanceReceived: Number(r.advance_received) || undefined,
+      receivedAmount: r.received_amount !== undefined && r.received_amount !== null ? Number(r.received_amount) : undefined,
       billingStatus: r.billing_status || '',
+      paymentMode: r.payment_mode || undefined,
+      bankAccount: r.bank_account || undefined,
+      paymentRef: r.payment_ref || undefined,
+      paidDate: r.paid_date || undefined,
       invoiceNumber: r.invoice_number || '',
       period: r.period || '',
       user: r.user_name || '',
+      lineItems: Array.isArray(r.line_items) && r.line_items.length > 0 ? r.line_items : undefined,
+      oneDriveSynced: Boolean(r.onedrive_synced),
+      oneDriveUrl: r.onedrive_url || undefined,
+      oneDriveSyncedAt: r.onedrive_synced_at || undefined,
     }));
   } catch (err) {
     console.error('Fetch billings error:', err);
@@ -1018,7 +1077,7 @@ export const fetchBillingsFromDb = async (): Promise<OfficeBillingEntry[]> => {
   }
 };
 
-export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ error?: string }> => {
+export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?: string; error?: string }> => {
   if (!isSupabaseConfigured()) {
     const list = readLocalList(BILLINGS_LOCAL_KEY, SAMPLE_BILLINGS);
     const exists = list.some((b) => (entry.id && b.id === entry.id) || (entry.invoiceNumber && b.invoiceNumber === entry.invoiceNumber));
@@ -1026,38 +1085,10 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ erro
       ? list.map((b) => ((entry.id && b.id === entry.id) || (entry.invoiceNumber && b.invoiceNumber === entry.invoiceNumber) ? entry : b))
       : [entry, ...list];
     writeLocalList(BILLINGS_LOCAL_KEY, next);
-    return {};
+    return { id: entry.id };
   }
 
-  // If invoice already exists, update it instead of creating duplicates
-  if (entry.invoiceNumber) {
-    const { data: existing } = await supabase
-      .from('office_billings')
-      .select('id')
-      .eq('invoice_number', entry.invoiceNumber)
-      .maybeSingle();
-
-    if (existing?.id) {
-      const { error } = await supabase
-        .from('office_billings')
-        .update({
-          date: entry.date || null,
-          client_name: entry.clientName,
-          nature_of_service: entry.natureOfService,
-          filing_month: entry.filingMonth || '',
-          professional_income: entry.professionalIncome,
-          oop_expenses: entry.oopExpenses || 0,
-          billing_status: entry.billingStatus || 'Billed',
-          period: entry.period || '',
-          user_name: entry.user || '',
-        })
-        .eq('id', existing.id);
-      return error ? { error: error.message } : {};
-    }
-  }
-
-  const { error } = await supabase.from('office_billings').insert({
-    serial_no: entry.serialNo,
+  const baseFields = {
     date: entry.date || null,
     client_name: entry.clientName,
     nature_of_service: entry.natureOfService,
@@ -1065,11 +1096,61 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ erro
     professional_income: entry.professionalIncome,
     oop_expenses: entry.oopExpenses || 0,
     billing_status: entry.billingStatus || 'Billed',
-    invoice_number: entry.invoiceNumber || '',
     period: entry.period || '',
     user_name: entry.user || '',
-  });
-  return error ? { error: error.message } : {};
+  };
+
+  const extendedFields = {
+    ...baseFields,
+    client_id: entry.clientId || null,
+    debtor_id: entry.debtorId || null,
+    advance_received: entry.advanceReceived || 0,
+    received_amount: entry.receivedAmount || 0,
+    payment_mode: entry.paymentMode || '',
+    bank_account: entry.bankAccount || '',
+    payment_ref: entry.paymentRef || '',
+    paid_date: entry.paidDate || null,
+    line_items: entry.lineItems || [],
+    onedrive_synced: Boolean(entry.oneDriveSynced),
+    onedrive_url: entry.oneDriveUrl || '',
+    onedrive_synced_at: entry.oneDriveSyncedAt || null,
+  };
+
+  let existingId: string | undefined = isUuid(entry.id) ? entry.id : undefined;
+  if (!existingId && entry.invoiceNumber) {
+    const { data: existing } = await supabase
+      .from('office_billings')
+      .select('id')
+      .eq('invoice_number', entry.invoiceNumber)
+      .maybeSingle();
+    existingId = existing?.id;
+  }
+
+  if (existingId) {
+    let { error } = await supabase.from('office_billings').update(extendedFields).eq('id', existingId);
+    if (error && (error.message?.includes('column') || error.code === '42703')) {
+      const fallback = await supabase.from('office_billings').update(baseFields).eq('id', existingId);
+      error = fallback.error;
+    }
+    return error ? { error: error.message } : { id: existingId };
+  }
+
+  const insertExtended = {
+    serial_no: entry.serialNo,
+    invoice_number: entry.invoiceNumber || '',
+    ...extendedFields,
+  };
+  let { data: inserted, error } = await supabase.from('office_billings').insert(insertExtended).select('id').single();
+  if (error && (error.message?.includes('column') || error.code === '42703')) {
+    const fallback = await supabase
+      .from('office_billings')
+      .insert({ serial_no: entry.serialNo, invoice_number: entry.invoiceNumber || '', ...baseFields })
+      .select('id')
+      .single();
+    inserted = fallback.data;
+    error = fallback.error;
+  }
+  return error ? { error: error.message } : { id: inserted?.id };
 };
 
 export const deleteBillingFromDb = async (idOrInvoiceNo: string): Promise<{ error?: string }> => {

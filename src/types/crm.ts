@@ -155,6 +155,8 @@ export interface DebtorMonth {
 export interface DebtorRecord {
   sNo: number;
   id: string;
+  /** Optional link to `clients.id` so name/tradeName edits stay aligned. */
+  clientId?: string;
   clientName: string;
   phone: string;
   entityType: EntityType | '';
@@ -172,6 +174,8 @@ export interface DebtorRecord {
 export interface OfficeBillingEntry {
   serialNo: number;
   date: string;
+  clientId?: string;
+  debtorId?: string;
   clientName: string;
   natureOfService: string;
   filingMonth?: string;
@@ -180,7 +184,13 @@ export interface OfficeBillingEntry {
   taxAmount?: number;
   oopExpenses?: number;
   advanceReceived?: number;
-  billingStatus?: 'Billed' | 'Pending' | 'Received' | '';
+  /** Payments collected against this invoice (spot payment or later receipts). */
+  receivedAmount?: number;
+  billingStatus?: 'Billed' | 'Pending' | 'Partially Paid' | 'Received' | '';
+  paymentMode?: string;
+  bankAccount?: string;
+  paymentRef?: string;
+  paidDate?: string;
   user: string;
   invoiceNumber?: string;
   /** Register month the entry belongs to, 'YYYY-MM'. */

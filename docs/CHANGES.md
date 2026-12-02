@@ -286,3 +286,10 @@ Dropdown lists remain in `practice_configs`.
   - Implemented non-destructive recurring period carryover (`effectiveFrom` + `removedFrom` in `src/utils/masterData.ts`) so adding or removing clients in a period (e.g. December) carries forward to future months/years without altering historical periods (e.g. November).
   - Added Excel/CSV import (`src/utils/masterDataWorkbook.ts`) tolerant of office workbook headers and `.xlsx` export per category and period.
   - Added `supabase/migrations/007_master_data.sql` with RLS policies for authenticated active staff and `dbSyncService.ts` sync with `localStorage` fallback.
+* **Unified Clients, Invoices, Spot/Receive Payments & Debtors Balance Sync:**
+  - Automatically syncs all active clients from the Clients Directory into Debtors (`loadAll` backfill + `handleAddNewClient` + `handleUpdateClient`) and adds a **Sync Clients** action in `DebtorsManager.tsx`, with normalized matching across `clientId`, `tradeName`, and `name` (`src/utils/debtors.ts`).
+  - Wired `handleRecordBilling` (`src/App.tsx`) to update or auto-create the client's Debtor account in the invoice's period, adjust deltas when invoices are edited, and reverse billed/paid amounts when an invoice is deleted.
+  - Added **Spot Payment** (`Credit` / `Paid on Spot` / `Partial`) inside `InvoiceGeneratorModal.tsx` with payment mode, bank account, and UTR/reference, updating both invoice status and Debtor `received` simultaneously.
+  - Added `ReceivePaymentModal.tsx` and **Receive Payment** actions directly on unpaid invoice rows in `InvoicesManager.tsx` and inside `ClientDetailDrawer.tsx`, plus FIFO open-invoice settlement when recording payments in `DebtorsManager.tsx`.
+  - Exposed live **Outstanding** balances in `ClientDirectory.tsx` and aligned `ClientDetailDrawer.tsx` bill summaries with the Debtors ledger.
+  - Added `supabase/migrations/009_billing_debtor_sync.sql` (with safe base-column fallback in `dbSyncService.ts`) to persist `client_id`, `debtor_id`, `advance_received`, `received_amount`, `payment_mode`, `bank_account`, `payment_ref`, `paid_date`, `line_items`, and OneDrive metadata.

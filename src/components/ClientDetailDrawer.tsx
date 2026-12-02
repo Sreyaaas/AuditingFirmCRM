@@ -5,6 +5,8 @@ import { FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
 import { Avatar, Badge, Button, DescriptionList, EmptyState, Modal, SearchInput, Segmented, Tabs, cn, formatDate, formatINR, statusTone } from './ui';
 import { getClientPhoneOptions, cleanWhatsAppPhone, PhoneRecipientOption } from '../utils/whatsapp';
 import { SelectRecipientModal } from './SelectRecipientModal';
+import { ReceivePaymentModal } from './ReceivePaymentModal';
+import { billingMatchesParty, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf } from '../utils/debtors';
 
 interface ClientDetailDrawerProps {
   isOpen: boolean;
@@ -17,10 +19,25 @@ interface ClientDetailDrawerProps {
   tickets?: StaffTicket[];
   staffList?: StaffMember[];
   billings?: OfficeBillingEntry[];
+  canEditFees?: boolean;
   onOpenWhatsApp: (taskOrItrOrClient: any, targetPhone?: string, forceGroup?: boolean) => void;
   onGenerateInvoice?: (client: Client) => void;
   onViewInvoice?: (billing: OfficeBillingEntry) => void;
   onEditClient?: (client: Client) => void;
+  onRecordDebtorPayment?: (
+    debtorId: string,
+    amount: number,
+    mode?: string,
+    reference?: string,
+    bankAccount?: string
+  ) => void | Promise<void>;
+  onReceiveInvoicePayment?: (
+    invoice: OfficeBillingEntry,
+    amount: number,
+    mode: string,
+    reference?: string,
+    bankAccount?: string
+  ) => void | Promise<void>;
 }
 
 const formatLocation = (city?: string, state = 'Kerala') => {
@@ -42,16 +59,21 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
   tickets = [],
   staffList = [],
   billings = [],
+  canEditFees = false,
   onOpenWhatsApp,
   onGenerateInvoice,
   onViewInvoice,
   onEditClient,
+  onRecordDebtorPayment,
+  onReceiveInvoicePayment,
 }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'compliance' | 'billings' | 'onedrive' | 'tickets'>('profile');
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [unmaskedPasswords, setUnmaskedPasswords] = useState<{ [key: string]: boolean }>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isRecipientPickerOpen, setIsRecipientPickerOpen] = useState(false);
+  const [paymentTarget, setPaymentTarget] = useState<OfficeBillingEntry | null>(null);
+  const [payDebtorAccount, setPayDebtorAccount] = useState(false);
 
   const phoneOptions = useMemo(() => {
     return getClientPhoneOptions(client);
@@ -80,21 +102,14 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
 
   const clientTickets = tickets.filter((t) => t.clientId === client.id);
 
-  const clientBillings = (billings || []).filter((b) => {
-    const bName = (b.clientName || '').trim().toLowerCase();
-    const cName = (client.name || '').trim().toLowerCase();
-    const cTrade = (client.tradeName || '').trim().toLowerCase();
-    return bName === cName || bName === cTrade || (cTrade && bName.includes(cTrade)) || (cName && bName.includes(cName));
-  });
+  const clientBillings = (billings || []).filter((b) => billingMatchesParty(b, { client, debtor }));
 
-  const totalBilled = clientBillings.reduce(
-    (sum, b) => sum + (Number(b.professionalIncome) || 0) + (Number(b.oopExpenses) || 0),
+  const totalBilled = clientBillings.reduce((sum, b) => sum + invoiceTotalOf(b), 0);
+  const totalReceived = clientBillings.reduce(
+    (sum, b) => sum + Math.min(invoiceTotalOf(b), (Number(b.advanceReceived) || 0) + invoicePaidOf(b)),
     0
   );
-  const totalReceived = clientBillings
-    .filter((b) => b.billingStatus === 'Received')
-    .reduce((sum, b) => sum + (Number(b.professionalIncome) || 0) + (Number(b.oopExpenses) || 0), 0);
-  const totalPending = totalBilled - totalReceived;
+  const totalPending = debtor ? debtor.currentBalance : Math.max(0, totalBilled - totalReceived);
 
   const getStaff = (id: string | null) => {
     if (!id) return null;
@@ -667,12 +682,21 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
               </div>
               <div>
                 <dt className="eyebrow">Outstanding</dt>
-                <dd className="mt-1 flex items-center gap-2">
+                <dd className="mt-1 flex items-center gap-2 flex-wrap">
                   <span className="num text-sm font-medium text-fg">{formatINR(debtor?.currentBalance)}</span>
                   {hasBalance ? (
                     <Badge tone="danger">{debtor!.agingBucket || 'Overdue'}</Badge>
                   ) : (
                     <Badge tone="success">Cleared</Badge>
+                  )}
+                  {hasBalance && canEditFees && onRecordDebtorPayment && (
+                    <button
+                      type="button"
+                      onClick={() => setPayDebtorAccount(true)}
+                      className="text-xs text-accent hover:underline font-medium"
+                    >
+                      Receive Payment
+                    </button>
                   )}
                 </dd>
               </div>
@@ -756,10 +780,10 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
                             <Badge
                               tone={
                                 b.billingStatus === 'Received'
-                                ? 'success'
-                                : b.billingStatus === 'Pending'
-                                ? 'warning'
-                                : 'info'
+                                  ? 'success'
+                                  : b.billingStatus === 'Partially Paid' || b.billingStatus === 'Pending'
+                                  ? 'warning'
+                                  : 'neutral'
                               }
                               dot
                             >
@@ -767,19 +791,31 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
                             </Badge>
                           </td>
                           <td className="px-3 py-2 text-right">
-                            {onViewInvoice && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-6 text-2xs px-2"
-                                onClick={() => {
-                                  onClose();
-                                  onViewInvoice(b);
-                                }}
-                              >
-                                View
-                              </Button>
-                            )}
+                            <div className="flex items-center justify-end gap-1">
+                              {canEditFees && onReceiveInvoicePayment && invoiceBalanceDueOf(b) > 0 && (
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  className="h-6 text-2xs px-2"
+                                  onClick={() => setPaymentTarget(b)}
+                                >
+                                  Receive
+                                </Button>
+                              )}
+                              {onViewInvoice && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-6 text-2xs px-2"
+                                  onClick={() => {
+                                    onClose();
+                                    onViewInvoice(b);
+                                  }}
+                                >
+                                  View
+                                </Button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -897,7 +933,7 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
                             tone={
                               b.billingStatus === 'Received'
                                 ? 'success'
-                                : b.billingStatus === 'Pending'
+                                : b.billingStatus === 'Partially Paid' || b.billingStatus === 'Pending'
                                 ? 'warning'
                                 : 'neutral'
                             }
@@ -907,19 +943,31 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
                           </Badge>
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          {onViewInvoice && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              className="h-6 text-2xs px-2"
-                              onClick={() => {
-                                onClose();
-                                onViewInvoice(b);
-                              }}
-                            >
-                              View
-                            </Button>
-                          )}
+                          <div className="flex items-center justify-end gap-1">
+                            {canEditFees && onReceiveInvoicePayment && invoiceBalanceDueOf(b) > 0 && (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                className="h-6 text-2xs px-2"
+                                onClick={() => setPaymentTarget(b)}
+                              >
+                                Receive
+                              </Button>
+                            )}
+                            {onViewInvoice && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                className="h-6 text-2xs px-2"
+                                onClick={() => {
+                                  onClose();
+                                  onViewInvoice(b);
+                                }}
+                              >
+                                View
+                              </Button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1057,6 +1105,22 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
         </div>
       )}
       </Modal>
+
+      <ReceivePaymentModal
+        isOpen={!!paymentTarget || payDebtorAccount}
+        onClose={() => {
+          setPaymentTarget(null);
+          setPayDebtorAccount(false);
+        }}
+        invoice={paymentTarget}
+        debtor={payDebtorAccount ? debtor : null}
+        onConfirm={async (inv, amount, mode, reference, bankAccount) => {
+          await onReceiveInvoicePayment?.(inv, amount, mode, reference, bankAccount);
+        }}
+        onConfirmDebtor={async (deb, amount, mode, reference, bankAccount) => {
+          await onRecordDebtorPayment?.(deb.id, amount, mode, reference, bankAccount);
+        }}
+      />
 
       <SelectRecipientModal
         isOpen={isRecipientPickerOpen}

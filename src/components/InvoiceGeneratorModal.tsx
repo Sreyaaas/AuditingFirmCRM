@@ -22,8 +22,9 @@ import { Client, DebtorRecord, OfficeBillingEntry } from '../types/crm';
 import { AppPreferences, FirmProfileSettings, FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
 import { numberToWordsINR } from '../utils/numberToWords';
 import { sendToIndividual, sendToGroup, cleanWhatsAppPhone, dispatchAppToast, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
-import { Badge, Button, IconButton, Input, Modal, formatINR, cn } from './ui';
+import { Badge, Button, IconButton, Input, Modal, Segmented, Select, formatINR, cn } from './ui';
 import { SelectRecipientModal } from './SelectRecipientModal';
+import { findDebtorForBilling, findDebtorForClient, invoicePaidOf } from '../utils/debtors';
 
 export interface InvoiceLineItem {
   id: string;
@@ -43,6 +44,7 @@ export interface InvoiceGeneratorModalProps {
   preferences?: AppPreferences;
   firmProfile?: FirmProfileSettings;
   onRecordBilling?: (billingData: {
+    id?: string;
     debtorId?: string;
     clientId?: string;
     clientName: string;
@@ -55,6 +57,13 @@ export interface InvoiceGeneratorModalProps {
     date: string;
     oneDriveSynced?: boolean;
     oneDriveUrl?: string;
+    spotPayment?: {
+      type: 'full' | 'partial';
+      amount: number;
+      mode: string;
+      bankAccount?: string;
+      reference?: string;
+    };
   }) => void | Promise<void>;
 }
 
@@ -117,10 +126,15 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
   const [expenses, setExpenses] = useState<InvoiceLineItem[]>([]);
 
-  // Outstanding and Advance
+  // Outstanding, Advance & Spot Payment
   const [debtorBalance, setDebtorBalance] = useState<number>(0);
   const [includeOutstanding, setIncludeOutstanding] = useState<boolean>(false);
   const [advanceReceived, setAdvanceReceived] = useState<number>(0);
+  const [settlementMode, setSettlementMode] = useState<'credit' | 'full' | 'partial'>('credit');
+  const [partialSpotAmount, setPartialSpotAmount] = useState<number>(0);
+  const [spotPayMode, setSpotPayMode] = useState<string>('UPI');
+  const [spotBankAccount, setSpotBankAccount] = useState<'Office BOB' | 'Office IDFC' | 'Shameer HDFC'>('Office BOB');
+  const [spotPayRef, setSpotPayRef] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const isInitializedRef = useRef(false);
 
@@ -273,9 +287,11 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         }
       }
 
-      const matchedDebtor = debtors.find(
-        (d) => d.clientName.toLowerCase() === prefillBilling.clientName.toLowerCase()
-      );
+      const matchedDebtor = findDebtorForBilling(debtors, clients, {
+        debtorId: prefillBilling.debtorId,
+        clientId: prefillBilling.clientId,
+        clientName: prefillBilling.clientName,
+      });
       setDebtorBalance(matchedDebtor?.currentBalance || 0);
       setIncludeOutstanding(false);
 
@@ -290,10 +306,31 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         } catch {}
       }
       setAdvanceReceived(restoredAdvance);
+
+      const existingPaid = invoicePaidOf(prefillBilling);
+      const billTot = (Number(prefillBilling.professionalIncome) || 0) + (Number(prefillBilling.oopExpenses) || 0);
+      if (existingPaid > 0 && existingPaid >= Math.max(0, billTot - restoredAdvance)) {
+        setSettlementMode('full');
+        setPartialSpotAmount(existingPaid);
+      } else if (existingPaid > 0) {
+        setSettlementMode('partial');
+        setPartialSpotAmount(existingPaid);
+      } else {
+        setSettlementMode('credit');
+        setPartialSpotAmount(0);
+      }
+      setSpotPayMode(prefillBilling.paymentMode || 'UPI');
+      setSpotBankAccount((prefillBilling.bankAccount as any) || 'Office BOB');
+      setSpotPayRef(prefillBilling.paymentRef || '');
       return;
     }
 
     setAdvanceReceived(0);
+    setSettlementMode('credit');
+    setPartialSpotAmount(0);
+    setSpotPayMode('UPI');
+    setSpotBankAccount('Office BOB');
+    setSpotPayRef('');
 
     if (initialClient) {
       const isClientObj = 'tradeName' in initialClient;
@@ -303,7 +340,11 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       const matchedClient = isClientObj
         ? initialClient
         : clients.find(
-            (c) => c.id === initialClient.id || c.tradeName.toLowerCase() === targetName.toLowerCase()
+            (c) =>
+              c.id === initialClient.clientId ||
+              c.id === initialClient.id ||
+              c.tradeName.toLowerCase() === targetName.toLowerCase() ||
+              c.name.toLowerCase() === targetName.toLowerCase()
           );
 
       if (matchedClient) {
@@ -333,9 +374,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
       const matchedDebtor = !isClientObj
         ? initialClient
-        : debtors.find(
-            (d) => d.id === initialClient.id || d.clientName.toLowerCase() === targetName.toLowerCase()
-          );
+        : findDebtorForClient(debtors, initialClient);
 
       if (matchedDebtor && matchedDebtor.currentBalance > 0) {
         setDebtorBalance(matchedDebtor.currentBalance);
@@ -394,9 +433,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         ]);
       }
 
-      const matchedDebtor = debtors.find(
-        (d) => d.id === matchedClient.id || d.clientName.toLowerCase() === matchedClient.tradeName.toLowerCase()
-      );
+      const matchedDebtor = findDebtorForClient(debtors, matchedClient);
       if (matchedDebtor && matchedDebtor.currentBalance > 0) {
         setDebtorBalance(matchedDebtor.currentBalance);
         setIncludeOutstanding(true);
@@ -453,9 +490,18 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   // Calculations
   const servicesTotal = useMemo(() => services.reduce((sum, s) => sum + (Number(s.amount) || 0), 0), [services]);
   const expensesTotal = useMemo(() => expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0), [expenses]);
+  const currentInvoiceTotal = servicesTotal + expensesTotal;
   const outstandingAmount = includeOutstanding ? Math.max(0, debtorBalance) : 0;
-  const grossTotal = servicesTotal + expensesTotal + outstandingAmount;
-  const netPayable = Math.max(0, grossTotal - (Number(advanceReceived) || 0));
+  const grossTotal = currentInvoiceTotal + outstandingAmount;
+  const netBeforeSpot = Math.max(0, grossTotal - (Number(advanceReceived) || 0));
+  const fullSpotCap = Math.max(0, currentInvoiceTotal - (Number(advanceReceived) || 0));
+  const spotPaidAmount =
+    settlementMode === 'full'
+      ? fullSpotCap
+      : settlementMode === 'partial'
+      ? Math.max(0, Math.min(netBeforeSpot, Number(partialSpotAmount) || 0))
+      : 0;
+  const netPayable = Math.max(0, netBeforeSpot - spotPaidAmount);
 
   const amountInWords = useMemo(() => numberToWordsINR(netPayable), [netPayable]);
 
@@ -757,7 +803,11 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       msg += `*Less Advance Received:* -₹${Number(advanceReceived).toLocaleString('en-IN')}\n`;
     }
 
-    msg += `*Net Payable:* ₹${netPayable.toLocaleString('en-IN')}\n`;
+    if (spotPaidAmount > 0) {
+      msg += `*Less Paid on Spot (${spotPayMode}):* -₹${Number(spotPaidAmount).toLocaleString('en-IN')}\n`;
+    }
+
+    msg += `*${spotPaidAmount > 0 ? 'Balance Payable' : 'Net Payable'}:* ₹${netPayable.toLocaleString('en-IN')}\n`;
     msg += `_(${amountInWords})_\n\n`;
 
     msg += `*Bank Details for Payment:*\n`;
@@ -816,9 +866,10 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
     try {
       setIsSaving(true);
-      const matchedDebtor = debtors.find(
-        (d) => d.clientName.toLowerCase() === clientName.trim().toLowerCase()
-      );
+      const matchedDebtor = findDebtorForBilling(debtors, clients, {
+        clientId: selectedClientId || matchedClient?.id,
+        clientName: clientName.trim(),
+      });
       const primaryServiceDesc =
         services.map((s) => s.description).filter(Boolean).join(', ') || 'Professional fees';
 
@@ -831,8 +882,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       ];
 
       await onRecordBilling({
+        id: prefillBilling?.id,
         debtorId: matchedDebtor?.id,
-        clientId: selectedClientId || undefined,
+        clientId: selectedClientId || matchedClient?.id || undefined,
         clientName: clientName.trim(),
         amount: servicesTotal,
         oopExpenses: expensesTotal,
@@ -843,6 +895,16 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         date: dateOfIssue,
         oneDriveSynced: saveToOneDrive || oneDriveUploaded,
         oneDriveUrl: saveToOneDrive || oneDriveUploaded ? docUrl : undefined,
+        spotPayment:
+          settlementMode !== 'credit' && spotPaidAmount > 0
+            ? {
+                type: settlementMode === 'full' ? 'full' : 'partial',
+                amount: spotPaidAmount,
+                mode: spotPayMode,
+                bankAccount: spotPayMode !== 'Cash' ? spotBankAccount : undefined,
+                reference: spotPayRef.trim() || undefined,
+              }
+            : undefined,
       });
 
       try {
@@ -1250,6 +1312,96 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
               </div>
             </div>
 
+            {/* Spot Payment (Paid Now) */}
+            <div className="p-2.5 rounded-md border border-line bg-subtle/40 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-fg">Payment settlement</span>
+                <Segmented
+                  size="sm"
+                  value={settlementMode}
+                  onChange={(v) => {
+                    setSettlementMode(v);
+                    if (v === 'partial' && partialSpotAmount <= 0) {
+                      setPartialSpotAmount(fullSpotCap);
+                    }
+                  }}
+                  options={[
+                    { value: 'credit', label: 'Credit' },
+                    { value: 'full', label: 'Paid on Spot' },
+                    { value: 'partial', label: 'Partial' },
+                  ]}
+                />
+              </div>
+
+              {settlementMode !== 'credit' && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  {settlementMode === 'partial' ? (
+                    <div className="col-span-2 flex items-center justify-between gap-3">
+                      <label className="text-xs text-fg-muted">Amount paid now</label>
+                      <div className="relative w-32">
+                        <span className="absolute left-2.5 top-1.5 text-xs text-fg-subtle">₹</span>
+                        <Input
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="0"
+                          value={partialSpotAmount || ''}
+                          onChange={(e) => {
+                            const cleanVal = e.target.value.replace(/[^0-9.]/g, '').trim();
+                            setPartialSpotAmount(cleanVal === '' ? 0 : Number(cleanVal) || 0);
+                          }}
+                          className="h-7 text-xs pl-6 text-right num font-medium"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="col-span-2 flex items-center justify-between text-xs text-success font-medium">
+                      <span>Full spot receipt</span>
+                      <span className="num">{formatINR(spotPaidAmount)}</span>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="text-2xs text-fg-subtle block mb-1">Mode</label>
+                    <Select
+                      value={spotPayMode}
+                      onChange={(e) => setSpotPayMode(e.target.value)}
+                      className="h-7 text-xs"
+                    >
+                      <option value="UPI">UPI</option>
+                      <option value="Bank transfer">Bank transfer</option>
+                      <option value="Cash">Cash</option>
+                      <option value="Cheque">Cheque</option>
+                    </Select>
+                  </div>
+
+                  {spotPayMode !== 'Cash' && (
+                    <div>
+                      <label className="text-2xs text-fg-subtle block mb-1">Landed in Bank</label>
+                      <Select
+                        value={spotBankAccount}
+                        onChange={(e) => setSpotBankAccount(e.target.value as any)}
+                        className="h-7 text-xs"
+                      >
+                        <option value="Office BOB">Office BOB</option>
+                        <option value="Office IDFC">Office IDFC</option>
+                        <option value="Shameer HDFC">Shameer HDFC</option>
+                      </Select>
+                    </div>
+                  )}
+
+                  <div className={spotPayMode === 'Cash' ? 'col-span-1' : 'col-span-2'}>
+                    <label className="text-2xs text-fg-subtle block mb-1">UTR / Reference</label>
+                    <Input
+                      placeholder={spotPayMode === 'Cash' ? 'Receipt / note' : 'UTR / transaction no.'}
+                      value={spotPayRef}
+                      onChange={(e) => setSpotPayRef(e.target.value)}
+                      className="h-7 text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* OneDrive Auto-Sync Checkbox */}
             <div className="p-2.5 rounded-md border border-accent/20 bg-accent/5 space-y-1">
               <label className="flex items-center gap-2 text-xs font-medium text-fg cursor-pointer select-none">
@@ -1270,9 +1422,17 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
             </div>
 
             {/* Net Amount Summary */}
-            <div className="pt-3 border-t border-line flex items-center justify-between text-sm font-semibold">
-              <span className="text-fg">Net Payable</span>
-              <span className="num font-semibold text-accent text-base">{formatINR(netPayable)}</span>
+            <div className="pt-3 border-t border-line space-y-1">
+              {spotPaidAmount > 0 && (
+                <div className="flex items-center justify-between text-xs text-success font-medium">
+                  <span>Paid on Spot</span>
+                  <span className="num">−{formatINR(spotPaidAmount)}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between text-sm font-semibold">
+                <span className="text-fg">{spotPaidAmount > 0 ? 'Balance Due' : 'Net Payable'}</span>
+                <span className="num font-semibold text-accent text-base">{formatINR(netPayable)}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -1456,8 +1616,14 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                         <span style={{ ...numStyle, fontWeight: 600, color: INK, fontSize: 12.5 }}>−{formatINR(advanceReceived)}</span>
                       </div>
                     )}
+                    {spotPaidAmount > 0 && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', color: '#15803D', fontWeight: 500 }}>
+                        <span style={{ fontWeight: 600 }}>Less: paid on spot ({spotPayMode})</span>
+                        <span style={{ ...numStyle, fontWeight: 600, fontSize: 12.5 }}>−{formatINR(spotPaidAmount)}</span>
+                      </div>
+                    )}
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 8, padding: '12px 0', borderTop: `2px solid ${INK}` }}>
-                      <span style={{ fontWeight: 700, fontSize: 13, color: INK }}>Amount payable</span>
+                      <span style={{ fontWeight: 700, fontSize: 13, color: INK }}>{spotPaidAmount > 0 ? 'Balance due' : 'Amount payable'}</span>
                       <span style={{ ...numStyle, fontSize: 20, fontWeight: 700, color: BRAND, letterSpacing: '-0.02em' }}>{formatINR(netPayable)}</span>
                     </div>
                   </div>

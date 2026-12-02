@@ -1,12 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Download, MessageSquare, Plus, Upload, FileSpreadsheet, AlertTriangle, UserPlus, CalendarPlus, ReceiptText, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { Download, MessageSquare, Plus, Upload, FileSpreadsheet, AlertTriangle, UserPlus, CalendarPlus, ReceiptText, ArrowUpDown, ArrowUp, ArrowDown, RefreshCw } from 'lucide-react';
 import { DebtorRecord, GSTComplianceItem, OfficeBillingEntry, StaffMember, Client, EntityType, DebtorMonth } from '../types/crm';
 import { AppPreferences, FirmProfileSettings } from '../services/firmConfigService';
 import { exportDebtorsAndGSTWorkbook } from '../utils/excelExport';
-import { closingOf, collectMonths, currentMonthKey, monthLabel, monthOf, nextMonthKey, recalcDebtor } from '../utils/debtors';
+import { closingOf, collectMonths, currentMonthKey, findDebtorForClient, monthLabel, monthOf, nextMonthKey, recalcDebtor } from '../utils/debtors';
 import { DebtorWorkbookResult, parseDebtorWorkbookFile } from '../utils/debtorWorkbook';
 import { Badge, Button, ConfirmDialog, EmptyState, Field, IconButton, Input, Metric, MetricGrid, Modal, PageHeader, SearchInput, Segmented, Select, TableCard, Tabs, Toolbar, Tone, cn, formatDate, formatINR, Avatar, nameInitials } from './ui';
-import { InvoiceGeneratorModal } from './InvoiceGeneratorModal';
+import { InvoiceGeneratorModal, InvoiceGeneratorModalProps } from './InvoiceGeneratorModal';
 
 interface DebtorsManagerProps {
   debtors: DebtorRecord[];
@@ -23,6 +23,7 @@ interface DebtorsManagerProps {
   gstCompliance: GSTComplianceItem[];
   onOpenWhatsApp: (debtor: DebtorRecord) => void;
   onRecordPayment: (debtorId: string, amountCleared: number, mode?: string, reference?: string, bankAccount?: string) => void;
+  onRecordBilling?: InvoiceGeneratorModalProps['onRecordBilling'];
   onAddBilling?: (
     debtorId: string,
     billingAmount: number,
@@ -34,6 +35,7 @@ interface DebtorsManagerProps {
     lineItems?: Array<{ id: string; description: string; amount: number; sacCode?: string }>
   ) => void;
   onAddAccount?: (newDebtor: DebtorRecord) => void;
+  onSyncClients?: () => void | Promise<void>;
   onImport: (result: DebtorWorkbookResult) => Promise<{ error?: string }>;
   /** Administrators only: permanently delete a fee account. */
   onDelete?: (debtorId: string) => void;
@@ -134,8 +136,10 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
   gstCompliance,
   onOpenWhatsApp,
   onRecordPayment,
+  onRecordBilling,
   onAddBilling,
   onAddAccount,
+  onSyncClients,
   onImport,
   onDelete,
   onStartMonth,
@@ -493,6 +497,10 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
 
   // ----------------------------------------------------------- render
   const hasData = debtors.length > 0;
+  const unsyncedClientsCount = useMemo(
+    () => clients.filter((c) => c.status !== 'Archived' && !findDebtorForClient(debtors, c)).length,
+    [clients, debtors]
+  );
 
   return (
     <div className="space-y-4">
@@ -501,6 +509,11 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
         description={latestMonth ? `Fees owed by clients, month by month · up to ${monthLabel(latestMonth)}` : 'Fees owed by clients, month by month'}
         actions={
           <>
+            {canEdit && onSyncClients && (
+              <Button icon={RefreshCw} onClick={onSyncClients}>
+                {unsyncedClientsCount > 0 ? `Sync Clients (${unsyncedClientsCount})` : 'Sync Clients'}
+              </Button>
+            )}
             {canEdit && onAddAccount && (
               <Button icon={Plus} onClick={() => { setAddAccountError(null); setIsAddAccountOpen(true); }}>
                 Add Account
@@ -1192,6 +1205,10 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
         preferences={preferences}
         firmProfile={firmProfile}
         onRecordBilling={async (billingData) => {
+          if (onRecordBilling) {
+            await onRecordBilling(billingData);
+            return;
+          }
           if (billingData.debtorId && onAddBilling) {
             onAddBilling(
               billingData.debtorId,

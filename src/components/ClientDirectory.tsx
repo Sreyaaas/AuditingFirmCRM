@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { MessageSquare, MoreHorizontal, Plus, ReceiptText, Pencil } from 'lucide-react';
-import { Client, StaffMember } from '../types/crm';
+import { Client, DebtorRecord, StaffMember } from '../types/crm';
 import { NewClientModal } from './NewClientModal';
 import { Avatar, Badge, Button, ConfirmDialog, EmptyState, IconButton, Menu, PageHeader, Pagination, SearchInput, Segmented, Select, TableCard, Toolbar, formatINR, nameInitials } from './ui';
+import { findDebtorForClient } from '../utils/debtors';
 
 interface ClientDirectoryProps {
   clients: Client[];
+  debtors?: DebtorRecord[];
+  canViewFees?: boolean;
   staffList: StaffMember[];
   isAdmin?: boolean;
   entityTypes?: string[];
@@ -22,6 +25,8 @@ interface ClientDirectoryProps {
 
 export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
   clients,
+  debtors = [],
+  canViewFees = true,
   staffList,
   isAdmin = false,
   entityTypes = ['Private Limited', 'LLP', 'Partnership', 'Proprietorship', 'Individual'],
@@ -159,19 +164,22 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
               <th>Owner</th>
               <th>Work</th>
               <th className="text-right">Monthly fee</th>
+              {canViewFees && <th className="text-right">Outstanding</th>}
               <th className="text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
             {paginatedClients.length === 0 && (
               <tr>
-                <td colSpan={7} className="!h-auto">
+                <td colSpan={canViewFees ? 8 : 7} className="!h-auto">
                   <EmptyState title="No clients found" description="Try a different name, identifier or entity type." />
                 </td>
               </tr>
             )}
             {paginatedClients.map((client) => {
               const staff = getStaff(client.assignedStaffId);
+              const matchedDebtor = canViewFees ? findDebtorForClient(debtors, client) : undefined;
+              const outstanding = matchedDebtor?.currentBalance ?? 0;
               return (
                 <tr key={client.id}>
                   <td className="py-2">
@@ -210,6 +218,17 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
                     <Badge tone={client.isRecurringGST ? 'info' : 'neutral'}>{client.isRecurringGST ? 'Monthly GST' : 'Annual ITR'}</Badge>
                   </td>
                   <td className="num text-right text-fg whitespace-nowrap">{formatINR(client.monthlyAuditFee)}</td>
+                  {canViewFees && (
+                    <td className="num text-right whitespace-nowrap">
+                      {outstanding > 0 ? (
+                        <span className="font-medium text-danger">{formatINR(outstanding)}</span>
+                      ) : outstanding < 0 ? (
+                        <span className="font-medium text-success">−{formatINR(Math.abs(outstanding))}</span>
+                      ) : (
+                        <span className="text-fg-faint">—</span>
+                      )}
+                    </td>
+                  )}
                   <td className="text-right">
                     <div className="flex items-center justify-end gap-1">
                       {onEditClient && (

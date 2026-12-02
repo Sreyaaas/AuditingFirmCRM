@@ -1,4 +1,4 @@
-import { DebtAgingBucket, DebtStatus, DebtorMonth, DebtorRecord } from '../types/crm';
+import { Client, DebtAgingBucket, DebtStatus, DebtorMonth, DebtorRecord, OfficeBillingEntry, StaffMember } from '../types/crm';
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -83,8 +83,13 @@ export const recalcDebtor = (record: DebtorRecord): DebtorRecord => {
 export const ensureMonth = (record: DebtorRecord, key: string): DebtorRecord => {
   if (record.months.some((m) => m.month === key)) return record;
   const sorted = [...record.months].sort((a, b) => a.month.localeCompare(b.month));
-  const prev = sorted[sorted.length - 1];
-  return { ...record, months: [...sorted, { month: key, opening: prev ? closingOf(prev) : 0, received: 0, billed: 0 }] };
+  const prior = [...sorted].reverse().find((m) => m.month < key);
+  return {
+    ...record,
+    months: [...sorted, { month: key, opening: prior ? closingOf(prior) : 0, received: 0, billed: 0 }].sort((a, b) =>
+      a.month.localeCompare(b.month)
+    ),
+  };
 };
 
 /** Adds a payment to the given month (default: the record's latest month) and recalculates. */
@@ -93,18 +98,159 @@ export const applyPayment = (record: DebtorRecord, amount: number, key?: string)
   const withMonth = ensureMonth(record, target);
   return recalcDebtor({
     ...withMonth,
-    months: withMonth.months.map((m) => (m.month === target ? { ...m, received: m.received + amount } : m)),
+    months: withMonth.months.map((m) =>
+      m.month === target ? { ...m, received: Math.max(0, m.received + amount) } : m
+    ),
   });
 };
 
-/** Adds a bill to the given month (default: the record's latest month) and recalculates. */
+/** Adds (or reverses, when negative) a bill in the given month and recalculates. */
 export const applyBilling = (record: DebtorRecord, amount: number, key?: string): DebtorRecord => {
   const target = key || record.months[record.months.length - 1]?.month || currentMonthKey();
   const withMonth = ensureMonth(record, target);
   return recalcDebtor({
     ...withMonth,
-    months: withMonth.months.map((m) => (m.month === target ? { ...m, billed: m.billed + amount } : m)),
+    months: withMonth.months.map((m) =>
+      m.month === target ? { ...m, billed: Math.max(0, m.billed + amount) } : m
+    ),
   });
+};
+
+/** Adjusts `billed` by a signed delta (e.g., on invoice edit or delete). */
+export const adjustBilling = (record: DebtorRecord, delta: number, key?: string): DebtorRecord =>
+  applyBilling(record, delta, key);
+
+/** Adjusts `received` by a signed delta (e.g., when reversing a deleted paid invoice). */
+export const adjustPayment = (record: DebtorRecord, delta: number, key?: string): DebtorRecord =>
+  applyPayment(record, delta, key);
+
+export const normalizeEntityName = (value?: string): string =>
+  (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Finds the matching DebtorRecord for a Client (by clientId, id, tradeName, or legal name). */
+export const findDebtorForClient = (
+  debtors: DebtorRecord[],
+  client: Pick<Client, 'id' | 'name' | 'tradeName'> | null | undefined
+): DebtorRecord | undefined => {
+  if (!client) return undefined;
+  const byId = debtors.find((d) => (d.clientId && d.clientId === client.id) || d.id === client.id);
+  if (byId) return byId;
+  const nTrade = normalizeEntityName(client.tradeName);
+  const nName = normalizeEntityName(client.name);
+  return debtors.find((d) => {
+    const dn = normalizeEntityName(d.clientName);
+    return (nTrade && dn === nTrade) || (nName && dn === nName);
+  });
+};
+
+/** Finds the matching Client for a DebtorRecord (by clientId, tradeName, or legal name). */
+export const findClientForDebtor = (
+  clients: Client[],
+  debtor: Pick<DebtorRecord, 'id' | 'clientId' | 'clientName'> | null | undefined
+): Client | undefined => {
+  if (!debtor) return undefined;
+  if (debtor.clientId) {
+    const byId = clients.find((c) => c.id === debtor.clientId);
+    if (byId) return byId;
+  }
+  const dn = normalizeEntityName(debtor.clientName);
+  if (!dn) return undefined;
+  return clients.find(
+    (c) => normalizeEntityName(c.tradeName) === dn || normalizeEntityName(c.name) === dn
+  );
+};
+
+/** Resolves a DebtorRecord from billing data across IDs and name/tradeName aliases. */
+export const findDebtorForBilling = (
+  debtors: DebtorRecord[],
+  clients: Client[],
+  ref: { debtorId?: string; clientId?: string; clientName?: string }
+): DebtorRecord | undefined => {
+  if (ref.debtorId) {
+    const byDebId = debtors.find((d) => d.id === ref.debtorId);
+    if (byDebId) return byDebId;
+  }
+  if (ref.clientId) {
+    const client = clients.find((c) => c.id === ref.clientId);
+    if (client) {
+      const matched = findDebtorForClient(debtors, client);
+      if (matched) return matched;
+    }
+    const byClientId = debtors.find((d) => d.clientId === ref.clientId || d.id === ref.clientId);
+    if (byClientId) return byClientId;
+  }
+  const nTarget = normalizeEntityName(ref.clientName);
+  if (!nTarget) return undefined;
+  const direct = debtors.find((d) => normalizeEntityName(d.clientName) === nTarget);
+  if (direct) return direct;
+  const matchedClient = clients.find(
+    (c) => normalizeEntityName(c.tradeName) === nTarget || normalizeEntityName(c.name) === nTarget
+  );
+  return matchedClient ? findDebtorForClient(debtors, matchedClient) : undefined;
+};
+
+/** Checks whether an OfficeBillingEntry belongs to a Client or DebtorRecord. */
+export const billingMatchesParty = (
+  b: OfficeBillingEntry,
+  party: { client?: Client | null; debtor?: DebtorRecord | null }
+): boolean => {
+  const { client, debtor } = party;
+  if (client && b.clientId && b.clientId === client.id) return true;
+  if (debtor && b.debtorId && b.debtorId === debtor.id) return true;
+  const bn = normalizeEntityName(b.clientName);
+  if (!bn) return false;
+  if (client) {
+    if (bn === normalizeEntityName(client.tradeName) || bn === normalizeEntityName(client.name)) return true;
+  }
+  if (debtor && bn === normalizeEntityName(debtor.clientName)) return true;
+  return false;
+};
+
+/** Builds a new DebtorRecord from a Client profile in the specified month. */
+export const createDebtorFromClient = (
+  client: Client,
+  sNo: number,
+  staffList: Pick<StaffMember, 'id' | 'name'>[],
+  monthKey = currentMonthKey(),
+  openingBalance = 0
+): DebtorRecord => {
+  const staffName = staffList.find((s) => s.id === client.assignedStaffId)?.name || '';
+  return recalcDebtor({
+    sNo,
+    id: `deb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    clientId: client.id,
+    clientName: (client.tradeName || client.name).trim(),
+    phone: client.phone || '',
+    entityType: client.entityType || '',
+    assignedStaff: staffName,
+    months: [{ month: monthKey, opening: openingBalance, received: 0, billed: 0 }],
+    currentBalance: openingBalance,
+    status: openingBalance > 0 ? 'Pending' : 'Cleared',
+    agingBucket: '0-30 Days',
+  });
+};
+
+export const invoiceTotalOf = (b: Pick<OfficeBillingEntry, 'professionalIncome' | 'oopExpenses'>): number =>
+  (Number(b.professionalIncome) || 0) + (Number(b.oopExpenses) || 0);
+
+export const invoicePaidOf = (
+  b: Pick<OfficeBillingEntry, 'professionalIncome' | 'oopExpenses' | 'advanceReceived' | 'receivedAmount' | 'billingStatus'>
+): number => {
+  if (typeof b.receivedAmount === 'number' && !Number.isNaN(b.receivedAmount)) {
+    return Math.max(0, b.receivedAmount);
+  }
+  if (b.billingStatus === 'Received') {
+    return Math.max(0, invoiceTotalOf(b) - (Number(b.advanceReceived) || 0));
+  }
+  return 0;
+};
+
+export const invoiceBalanceDueOf = (
+  b: Pick<OfficeBillingEntry, 'professionalIncome' | 'oopExpenses' | 'advanceReceived' | 'receivedAmount' | 'billingStatus'>
+): number => {
+  const total = invoiceTotalOf(b);
+  const settled = (Number(b.advanceReceived) || 0) + invoicePaidOf(b);
+  return Math.max(0, total - settled);
 };
 
 /**

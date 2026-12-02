@@ -49,6 +49,8 @@ import {
 import { useResponsivePageSize } from '../hooks/useResponsivePageSize';
 import { cleanWhatsAppPhone, sendToGroup, sendToIndividual, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
 import { SelectRecipientModal } from './SelectRecipientModal';
+import { ReceivePaymentModal } from './ReceivePaymentModal';
+import { findDebtorForBilling, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf } from '../utils/debtors';
 
 interface InvoicesManagerProps {
   billings: OfficeBillingEntry[];
@@ -59,6 +61,13 @@ interface InvoicesManagerProps {
   itrFilings?: ITRFiling[];
   canEdit?: boolean;
   onOpenInvoiceModal: (clientOrDebtor?: Client | DebtorRecord | null, prefillBilling?: OfficeBillingEntry) => void;
+  onReceivePayment?: (
+    invoice: OfficeBillingEntry,
+    amount: number,
+    mode: string,
+    reference?: string,
+    bankAccount?: string
+  ) => void | Promise<void>;
   onUpdateBilling?: (updated: OfficeBillingEntry) => void;
   onDeleteBilling?: (idOrInvoiceNo: string) => void;
   onBatchSyncOneDrive?: (ids: string[]) => void;
@@ -73,15 +82,17 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   itrFilings = [],
   canEdit = true,
   onOpenInvoiceModal,
+  onReceivePayment,
   onUpdateBilling,
   onDeleteBilling,
   onBatchSyncOneDrive,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'Billed' | 'Received' | 'Pending'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'Billed' | 'Partially Paid' | 'Received' | 'Pending'>('all');
   const [oneDriveFilter, setOneDriveFilter] = useState<'all' | 'synced' | 'unsynced'>('all');
   const [selectedPeriod, setSelectedPeriod] = useState<string>('all');
   const [invoiceToDelete, setInvoiceToDelete] = useState<OfficeBillingEntry | null>(null);
+  const [paymentTarget, setPaymentTarget] = useState<OfficeBillingEntry | null>(null);
   const [viewingOneDriveDoc, setViewingOneDriveDoc] = useState<{
     entry: OfficeBillingEntry;
     client?: Client;
@@ -147,23 +158,23 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
 
   // Overall KPI metrics
   const metrics = useMemo(() => {
-    const totalInvoiced = billings.reduce(
-      (sum, b) => sum + (Number(b.professionalIncome) || 0) + (Number(b.oopExpenses) || 0),
+    const totalInvoiced = billings.reduce((sum, b) => sum + invoiceTotalOf(b), 0);
+    const totalReceived = billings.reduce(
+      (sum, b) => sum + Math.min(invoiceTotalOf(b), (Number(b.advanceReceived) || 0) + invoicePaidOf(b)),
       0
     );
-    const totalReceived = billings
-      .filter((b) => b.billingStatus === 'Received')
-      .reduce((sum, b) => sum + (Number(b.professionalIncome) || 0) + (Number(b.oopExpenses) || 0), 0);
+    const totalOutstanding = billings.reduce((sum, b) => sum + invoiceBalanceDueOf(b), 0);
 
     const syncedCount = billings.filter((b) => b.oneDriveSynced).length;
     const currentMonthKey = new Date().toISOString().slice(0, 7);
     const thisMonthBilled = billings
       .filter((b) => b.period === currentMonthKey || b.date?.startsWith(currentMonthKey))
-      .reduce((sum, b) => sum + (Number(b.professionalIncome) || 0) + (Number(b.oopExpenses) || 0), 0);
+      .reduce((sum, b) => sum + invoiceTotalOf(b), 0);
 
     return {
       totalInvoiced,
       totalReceived,
+      totalOutstanding,
       thisMonthBilled,
       syncedCount,
       totalCount: billings.length,
@@ -544,7 +555,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
               label="Settled"
               value={formatINR(metrics.totalReceived)}
               tone="success"
-              hint="Payments marked received"
+              hint={metrics.totalOutstanding > 0 ? `${formatINR(metrics.totalOutstanding)} invoice due` : 'All invoices settled'}
             />
             <Metric
               label="OneDrive Archive"
@@ -574,6 +585,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                 options={[
                   { value: 'all', label: 'All' },
                   { value: 'Billed', label: 'Billed' },
+                  { value: 'Partially Paid', label: 'Partial' },
                   { value: 'Received', label: 'Received' },
                   { value: 'Pending', label: 'Pending' },
                 ]}
@@ -666,13 +678,19 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
             ) : (
               paginatedBillings.map((b, idx) => {
                 const rowNum = (page - 1) * pageSize + idx + 1;
-                const total = (Number(b.professionalIncome) || 0) + (Number(b.oopExpenses) || 0);
+                const total = invoiceTotalOf(b);
+                const balanceDue = invoiceBalanceDueOf(b);
                 const matchedClient = clients.find(
-                  (c) => c.tradeName.toLowerCase() === b.clientName.toLowerCase()
+                  (c) =>
+                    (b.clientId && c.id === b.clientId) ||
+                    c.tradeName.toLowerCase() === b.clientName.toLowerCase() ||
+                    c.name.toLowerCase() === b.clientName.toLowerCase()
                 );
-                const matchedDebtor = debtors.find(
-                  (d) => d.clientName.toLowerCase() === b.clientName.toLowerCase()
-                );
+                const matchedDebtor = findDebtorForBilling(debtors, clients, {
+                  debtorId: b.debtorId,
+                  clientId: b.clientId || matchedClient?.id,
+                  clientName: b.clientName,
+                });
 
                 return (
                   <tr key={b.id || `${b.period}-${b.serialNo}-${idx}`}>
@@ -700,15 +718,18 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                     <td className="num text-right text-fg-muted whitespace-nowrap text-xs font-mono">
                       {b.oopExpenses ? formatINR(b.oopExpenses) : '—'}
                     </td>
-                    <td className="num text-right font-semibold text-fg whitespace-nowrap text-xs font-mono">
-                      {formatINR(total)}
+                    <td className="num text-right whitespace-nowrap text-xs font-mono">
+                      <div className="font-semibold text-fg">{formatINR(total)}</div>
+                      {balanceDue > 0 && balanceDue < total && (
+                        <div className="text-2xs text-warning">Due {formatINR(balanceDue)}</div>
+                      )}
                     </td>
                     <td>
                       <Badge
                         tone={
                           b.billingStatus === 'Received'
                             ? 'success'
-                            : b.billingStatus === 'Pending'
+                            : b.billingStatus === 'Partially Paid' || b.billingStatus === 'Pending'
                             ? 'warning'
                             : 'neutral'
                         }
@@ -752,6 +773,16 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                     {/* Actions */}
                     <td className="text-right">
                       <div className="flex items-center justify-end gap-1">
+                        {canEdit && onReceivePayment && balanceDue > 0 && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => setPaymentTarget(b)}
+                            className="h-7 text-xs font-medium whitespace-nowrap"
+                          >
+                            Receive Payment
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="secondary"
@@ -1022,6 +1053,15 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
             onDeleteBilling?.(invoiceToDelete.id || invoiceToDelete.invoiceNumber || '');
             setInvoiceToDelete(null);
           }
+        }}
+      />
+
+      <ReceivePaymentModal
+        isOpen={!!paymentTarget}
+        onClose={() => setPaymentTarget(null)}
+        invoice={paymentTarget}
+        onConfirm={async (inv, amount, mode, reference, bankAccount) => {
+          await onReceivePayment?.(inv, amount, mode, reference, bankAccount);
         }}
       />
 
