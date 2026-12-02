@@ -3,7 +3,7 @@ import { Download, MessageSquare, Plus, Upload, FileSpreadsheet, AlertTriangle, 
 import { DebtorRecord, GSTComplianceItem, OfficeBillingEntry, StaffMember, Client, EntityType, DebtorMonth } from '../types/crm';
 import { AppPreferences, FirmProfileSettings } from '../services/firmConfigService';
 import { exportDebtorsAndGSTWorkbook } from '../utils/excelExport';
-import { closingOf, collectMonths, currentMonthKey, findDebtorForClient, monthLabel, monthOf, nextMonthKey, recalcDebtor } from '../utils/debtors';
+import { closingOf, collectMonths, currentMonthKey, findClientForDebtor, findDebtorForClient, monthLabel, monthOf, nextMonthKey, recalcDebtor } from '../utils/debtors';
 import { DebtorWorkbookResult, parseDebtorWorkbookFile } from '../utils/debtorWorkbook';
 import { Badge, Button, ConfirmDialog, EmptyState, Field, IconButton, Input, Metric, MetricGrid, Modal, PageHeader, SearchInput, Segmented, Select, TableCard, Tabs, Toolbar, Tone, cn, formatDate, formatINR, Avatar, nameInitials } from './ui';
 import { InvoiceGeneratorModal, InvoiceGeneratorModalProps } from './InvoiceGeneratorModal';
@@ -167,6 +167,7 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
   const [agingFilter, setAgingFilter] = useState<string>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
   const [entityTypeFilter, setEntityTypeFilter] = useState<string>('all');
+  const [clientLinkFilter, setClientLinkFilter] = useState<'all' | 'linked' | 'unlinked'>('all');
   const [registerPeriod, setRegisterPeriod] = useState<string>('all');
   const [registerStatusFilter, setRegisterStatusFilter] = useState<string>('all');
   const [registerStaffFilter, setRegisterStaffFilter] = useState<string>('all');
@@ -279,6 +280,13 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
     // 4. Entity Type Filter
     if (entityTypeFilter !== 'all') {
       if (d.entityType !== entityTypeFilter) return false;
+    }
+
+    // 4b. Client Directory Link Filter
+    if (clientLinkFilter !== 'all') {
+      const hasClient = Boolean(findClientForDebtor(clients, d));
+      if (clientLinkFilter === 'linked' && !hasClient) return false;
+      if (clientLinkFilter === 'unlinked' && hasClient) return false;
     }
 
     // 5. Search Query
@@ -671,6 +679,18 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
                                 {et}
                               </option>
                             ))}
+                          </Select>
+                        )}
+
+                        {clients.length > 0 && (
+                          <Select
+                            value={clientLinkFilter}
+                            onChange={(e) => setClientLinkFilter(e.target.value as any)}
+                            className="h-8 text-xs w-auto min-w-[115px]"
+                          >
+                            <option value="all">All accounts ({debtors.length})</option>
+                            <option value="linked">In Clients</option>
+                            <option value="unlinked">Not in Clients</option>
                           </Select>
                         )}
                       </>
