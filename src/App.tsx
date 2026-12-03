@@ -220,7 +220,9 @@ export function App() {
   const [initialTaskService, setInitialTaskService] = useState<string | undefined>(undefined);
   const [isCategoryLocked, setIsCategoryLocked] = useState(false);
   const [activeMonthlyServiceTab, setActiveMonthlyServiceTab] = useState<string>('All');
+  const [isMonthlyServiceScoped, setIsMonthlyServiceScoped] = useState(false);
   const [activeQuarterlyServiceTab, setActiveQuarterlyServiceTab] = useState<string>('All');
+  const [isQuarterlyServiceScoped, setIsQuarterlyServiceScoped] = useState(false);
   const [activeAnnualPillarTab, setActiveAnnualPillarTab] = useState<string>('All');
   const [activeAnnualSubTab, setActiveAnnualSubTab] = useState<string>('All');
 
@@ -237,18 +239,36 @@ export function App() {
 
     if (tabId === 'monthly') {
       const s = serviceName.toLowerCase();
-      if (s.includes('gst')) setActiveMonthlyServiceTab('GST');
-      else if (s.includes('tds')) setActiveMonthlyServiceTab('TDS Payment');
-      else if (s.includes('pf')) setActiveMonthlyServiceTab('PF Filing');
-      else if (s.includes('esi')) setActiveMonthlyServiceTab('ESI Filing');
-      else if (s.includes('accounting') || s.includes('bookkeeping')) setActiveMonthlyServiceTab('Accounting and Bookkeeping');
-      else if (s.includes('mis')) setActiveMonthlyServiceTab('Monthly MIS Report');
-      else setActiveMonthlyServiceTab('All');
+      if (s === 'all') {
+        setActiveMonthlyServiceTab('All');
+        setIsMonthlyServiceScoped(false);
+      } else {
+        setIsMonthlyServiceScoped(true);
+        if (s.includes('gst')) setActiveMonthlyServiceTab('GST');
+        else if (s.includes('tds')) setActiveMonthlyServiceTab('TDS Payment');
+        else if (s.includes('pf')) setActiveMonthlyServiceTab('PF Filing');
+        else if (s.includes('esi')) setActiveMonthlyServiceTab('ESI Filing');
+        else if (s.includes('accounting') || s.includes('bookkeeping')) setActiveMonthlyServiceTab('Accounting and Bookkeeping');
+        else if (s.includes('mis')) setActiveMonthlyServiceTab('Monthly MIS Report');
+        else {
+          setActiveMonthlyServiceTab('All');
+          setIsMonthlyServiceScoped(false);
+        }
+      }
     } else if (tabId === 'quarterly') {
       const s = serviceName.toLowerCase();
-      if (s.includes('gst') || s.includes('cmp') || s.includes('qrmp')) setActiveQuarterlyServiceTab('GST (QRMP / CMP-08)');
-      else if (s.includes('tds')) setActiveQuarterlyServiceTab('TDS (24Q / 26Q / 27Q)');
-      else setActiveQuarterlyServiceTab('All');
+      if (s === 'all') {
+        setActiveQuarterlyServiceTab('All');
+        setIsQuarterlyServiceScoped(false);
+      } else {
+        setIsQuarterlyServiceScoped(true);
+        if (s.includes('gst') || s.includes('cmp') || s.includes('qrmp')) setActiveQuarterlyServiceTab('GST (QRMP / CMP-08)');
+        else if (s.includes('tds')) setActiveQuarterlyServiceTab('TDS (24Q / 26Q / 27Q)');
+        else {
+          setActiveQuarterlyServiceTab('All');
+          setIsQuarterlyServiceScoped(false);
+        }
+      }
     } else if (tabId === 'itr') {
       const s = serviceName.toLowerCase();
       if (s.includes('itr - individual')) {
@@ -1559,6 +1579,7 @@ export function App() {
                 serviceTabs={['All', 'GST', 'TDS Payment', 'PF Filing', 'ESI Filing', 'Accounting and Bookkeeping', 'Monthly MIS Report']}
                 activeServiceTab={activeMonthlyServiceTab}
                 onServiceTabChange={setActiveMonthlyServiceTab}
+                hideServiceTabs={isMonthlyServiceScoped}
                 filingTypes={practiceConfigs.filing_types}
                 dueSoonDays={preferences.dueSoonDays}
                 onUpdateStatus={handleUpdateMonthlyStatus}
@@ -1751,6 +1772,7 @@ export function App() {
                 serviceTabs={['All', 'GST (QRMP / CMP-08)', 'TDS (24Q / 26Q / 27Q)']}
                 activeServiceTab={activeQuarterlyServiceTab}
                 onServiceTabChange={setActiveQuarterlyServiceTab}
+                hideServiceTabs={isQuarterlyServiceScoped}
                 filingTypes={['GST (QRMP / CMP-08)', 'TDS Return (24Q - Salary)', 'TDS Return (26Q - Non-Salary)', 'TDS Return (27Q)', 'CMP-08']}
                 dueSoonDays={preferences.dueSoonDays}
                 onUpdateStatus={handleUpdateMonthlyStatus}

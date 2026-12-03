@@ -99,7 +99,7 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
   const [formStatus, setFormStatus] = useState<ITRStatus>('Draft Computation');
   const [formAckNo, setFormAckNo] = useState('');
 
-  const itemsPerPage = 10;
+  const itemsPerPage = 50;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 

@@ -87,7 +87,7 @@ export const ActivityHistory: React.FC<ActivityHistoryProps> = ({ logs, onPruneO
   const [selectedDate, setSelectedDate] = useState<string>('all');
   const [page, setPage] = useState(1);
   const [confirmPrune, setConfirmPrune] = useState(false);
-  const pageSize = useResponsivePageSize({ reservedHeight: 420, min: 8, max: 25 });
+  const pageSize = 50;
 
   // Distinct months (newest first) & members
   const monthOptions = useMemo(() => {

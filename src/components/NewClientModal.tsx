@@ -283,11 +283,8 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
         </section>
 
         <section className="space-y-4 pt-5 border-t border-line">
-          <div className="eyebrow">Work, Fees & Settings</div>
+          <div className="eyebrow">Assignment & Settings</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Monthly fee (₹)">
-              <Input type="number" min="0" step="500" value={monthlyAuditFee} onChange={(e) => setMonthlyAuditFee(Number(e.target.value))} className="num font-mono" />
-            </Field>
             <Field label="Owner / Assigned Staff">
               <Select value={assignedStaffId} onChange={(e) => setAssignedStaffId(e.target.value)}>
                 {staffList.map((s) => (
@@ -297,16 +294,6 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
                 ))}
               </Select>
             </Field>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-            <Field label="Recurring GST Filing">
-              <Select value={isRecurringGST ? 'yes' : 'no'} onChange={(e) => setIsRecurringGST(e.target.value === 'yes')}>
-                <option value="yes">Yes · Monthly GST returns required</option>
-                <option value="no">No · Annual / non-GST client</option>
-              </Select>
-            </Field>
-
             <Field label="Account Status">
               <Select value={status} onChange={(e) => setStatus(e.target.value as any)}>
                 <option value="Active">Active</option>

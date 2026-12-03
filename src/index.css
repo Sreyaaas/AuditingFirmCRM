@@ -319,7 +319,7 @@ html.dark {
     @apply w-full text-sm border-collapse;
   }
   .data-table thead th {
-    @apply h-9 px-3 text-left align-middle text-2xs font-medium uppercase tracking-[0.06em] text-fg-subtle
+    @apply sticky top-0 z-10 h-9 px-3 text-left align-middle text-2xs font-medium uppercase tracking-[0.06em] text-fg-subtle
       bg-subtle border-b border-line whitespace-nowrap;
   }
   .data-table tbody td {

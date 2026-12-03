@@ -145,7 +145,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   }, [filteredBillings]);
 
   const [page, setPage] = useState(1);
-  const pageSize = useResponsivePageSize({ reservedHeight: 450, min: 7, max: 24 });
+  const pageSize = 50;
 
   useEffect(() => {
     setPage(1);

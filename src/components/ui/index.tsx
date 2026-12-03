@@ -824,10 +824,11 @@ export const TableCard: React.FC<{
   footer?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
-}> = ({ toolbar, footer, children, className }) => (
+  scrollable?: boolean;
+}> = ({ toolbar, footer, children, className, scrollable = true }) => (
   <Card className={cn('overflow-hidden', className)}>
     {toolbar}
-    <div className="overflow-x-auto">{children}</div>
+    <div className={cn('overflow-x-auto', scrollable && 'max-h-[calc(100vh-280px)] overflow-y-auto')}>{children}</div>
     {footer}
   </Card>
 );

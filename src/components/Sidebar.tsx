@@ -197,6 +197,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   const select = (tabId: string) => {
+    if (FLYOUT_CONFIG[tabId] && onSelectTabWithService) {
+      onSelectTabWithService(tabId, 'All');
+      return;
+    }
     setActiveTab(tabId);
     onCloseMobile?.();
   };

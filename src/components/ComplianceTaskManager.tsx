@@ -23,6 +23,7 @@ interface ComplianceTaskManagerProps {
   serviceTabs?: string[];
   activeServiceTab?: string;
   onServiceTabChange?: (tab: string) => void;
+  hideServiceTabs?: boolean;
   section?: SectionId;
   title?: string;
   description?: string;
@@ -62,6 +63,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   serviceTabs,
   activeServiceTab: propActiveServiceTab,
   onServiceTabChange: propOnServiceTabChange,
+  hideServiceTabs = false,
   section = 'monthly',
   title = 'Monthly Work',
   description,
@@ -108,9 +110,8 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   const clearableInPeriodCount = tasks.filter(
     (t) => t.period === selectedPeriod && t.status !== 'Filed' && t.status !== 'Completed' && !t.arnNumber
   ).length;
-  const responsivePageSize = useResponsivePageSize({ reservedHeight: 380, min: 7, max: 24 });
-  const [customPageSize, setCustomPageSize] = useState<number | null>(null);
-  const itemsPerPage = customPageSize ?? responsivePageSize;
+  const [customPageSize, setCustomPageSize] = useState<number | null>(50);
+  const itemsPerPage = customPageSize ?? 50;
   const setItemsPerPage = (n: number) => setCustomPageSize(n);
 
   const handlePeriodPrev = () => {
@@ -280,7 +281,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
     <div className="space-y-4">
       <PageHeader
         section={section}
-        title={title}
+        title={hideServiceTabs && activeServiceTab !== 'All' ? `${title} · ${activeServiceTab}` : title}
         description={description || `${filteredTasks.length} tasks · Compliance & filing workflow`}
         actions={
           <>
@@ -349,7 +350,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
       <TableCard
         toolbar={
           <>
-            {serviceTabs && serviceTabs.length > 0 && (
+            {!hideServiceTabs && serviceTabs && serviceTabs.length > 0 && (
               <div className="px-3 border-b border-line bg-subtle/30">
                 <Tabs
                   className="border-b-0"
@@ -386,7 +387,10 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                   className="h-7 text-xs w-auto"
                 >
                   <option value="all">All returns</option>
-                  {filingTypes.map((type) => (
+                  {(activeServiceTab !== 'All'
+                    ? filingTypes.filter((type) => matchService(type, activeServiceTab))
+                    : filingTypes
+                  ).map((type) => (
                     <option key={type} value={type}>
                       {type}
                     </option>
@@ -411,9 +415,9 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                   }}
                   className="h-7 text-xs w-auto font-mono"
                 >
-                  <option value="5">5 / page</option>
-                  <option value="10">10 / page</option>
                   <option value="25">25 / page</option>
+                  <option value="50">50 / page</option>
+                  <option value="100">100 / page</option>
                 </Select>
               </div>
             </div>

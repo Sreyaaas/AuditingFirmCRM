@@ -45,7 +45,7 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
   const [isNewClientModalOpen, setIsNewClientModalOpen] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Client | null>(null);
-  const itemsPerPage = 12;
+  const itemsPerPage = 50;
 
   // Auto-generate next sequential code without colliding with deleted/gap codes
   const maxCodeNum = clients.reduce((max, c) => {
@@ -84,8 +84,6 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
 
   const activeList = clients.filter((c) => c.status !== 'Archived');
   const archivedCount = clients.length - activeList.length;
-  const recurringCount = activeList.filter((c) => c.isRecurringGST || c.isRecurringStatutory).length;
-  const itrOnlyCount = activeList.filter((c) => !c.isRecurringGST && !c.isRecurringStatutory).length;
 
   return (
     <div className="space-y-4">
@@ -105,20 +103,22 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
       <TableCard
         toolbar={
           <Toolbar className="justify-between">
-            <Segmented
-              size="sm"
-              value={typeFilter}
-              onChange={(v) => {
-                setTypeFilter(v);
-                setCurrentPage(1);
-              }}
-              options={[
-                { value: 'all', label: 'All', count: activeList.length },
-                { value: 'recurring', label: 'Monthly GST', count: recurringCount },
-                { value: 'itr-only', label: 'Annual ITR only', count: itrOnlyCount },
-                ...(onArchive && archivedCount > 0 ? [{ value: 'archived', label: 'Archived', count: archivedCount }] : []),
-              ]}
-            />
+            {onArchive && archivedCount > 0 ? (
+              <Segmented
+                size="sm"
+                value={typeFilter}
+                onChange={(v) => {
+                  setTypeFilter(v);
+                  setCurrentPage(1);
+                }}
+                options={[
+                  { value: 'all', label: 'All', count: activeList.length },
+                  { value: 'archived', label: 'Archived', count: archivedCount },
+                ]}
+              />
+            ) : (
+              <div />
+            )}
             <div className="flex items-center gap-2">
               <Select
                 value={entityFilter}
@@ -165,25 +165,18 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
               <th className="min-w-[240px]">Client</th>
               <th>Entity</th>
               <th>GSTIN / PAN</th>
-              <th>Owner</th>
-              <th>Work</th>
-              <th className="text-right">Monthly fee</th>
-              {canViewFees && <th className="text-right">Outstanding</th>}
               <th className="text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
             {paginatedClients.length === 0 && (
               <tr>
-                <td colSpan={canViewFees ? 8 : 7} className="!h-auto">
+                <td colSpan={4} className="!h-auto">
                   <EmptyState title="No clients found" description="Try a different name, identifier or entity type." />
                 </td>
               </tr>
             )}
             {paginatedClients.map((client) => {
-              const staff = getStaff(client.assignedStaffId);
-              const matchedDebtor = canViewFees ? findDebtorForClient(debtors, client) : undefined;
-              const outstanding = matchedDebtor?.currentBalance ?? 0;
               return (
                 <tr key={client.id}>
                   <td className="py-2">
@@ -212,27 +205,6 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
                     <div className="ident text-fg">{client.gstin}</div>
                     <div className="ident text-fg-subtle">{client.pan}</div>
                   </td>
-                  <td className="whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                      {staff && <Avatar initials={staff.initials} seed={staff.name} size="xs" />}
-                      <span className={staff ? 'text-fg' : 'text-fg-faint'}>{staff?.name || 'Unassigned'}</span>
-                    </div>
-                  </td>
-                  <td>
-                    <Badge tone={client.isRecurringGST ? 'info' : 'neutral'}>{client.isRecurringGST ? 'Monthly GST' : 'Annual ITR'}</Badge>
-                  </td>
-                  <td className="num text-right text-fg whitespace-nowrap">{formatINR(client.monthlyAuditFee)}</td>
-                  {canViewFees && (
-                    <td className="num text-right whitespace-nowrap">
-                      {outstanding > 0 ? (
-                        <span className="font-medium text-danger">{formatINR(outstanding)}</span>
-                      ) : outstanding < 0 ? (
-                        <span className="font-medium text-success">−{formatINR(Math.abs(outstanding))}</span>
-                      ) : (
-                        <span className="text-fg-faint">—</span>
-                      )}
-                    </td>
-                  )}
                   <td className="text-right">
                     <div className="flex items-center justify-end gap-1">
                       {onEditClient && (

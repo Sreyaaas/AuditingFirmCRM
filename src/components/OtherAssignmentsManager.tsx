@@ -82,9 +82,8 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
   const [openStatusMenuId, setOpenStatusMenuId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<MonthlyTask | null>(null);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const responsivePageSize = useResponsivePageSize({ reservedHeight: 440, min: 7, max: 24 });
-  const [customPageSize, setCustomPageSize] = useState<number | null>(null);
-  const itemsPerPage = customPageSize ?? responsivePageSize;
+  const [customPageSize, setCustomPageSize] = useState<number | null>(50);
+  const itemsPerPage = customPageSize ?? 50;
   const setItemsPerPage = (n: number) => setCustomPageSize(n);
 
   // Filter tasks
