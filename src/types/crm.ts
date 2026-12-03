@@ -201,6 +201,7 @@ export interface OfficeBillingEntry {
     description: string;
     amount: number;
     sacCode?: string;
+    month?: string;
     itemType?: 'service' | 'expense';
   }>;
   /** OneDrive / SharePoint backup status and file link. */

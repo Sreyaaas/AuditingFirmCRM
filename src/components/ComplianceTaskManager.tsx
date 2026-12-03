@@ -8,7 +8,8 @@ import {
   Check, 
   ChevronDown,
   Plus,
-  CalendarPlus
+  CalendarPlus,
+  ReceiptText
 } from 'lucide-react';
 import { MonthlyTask, StaffMember, FilingStatus } from '../types/crm';
 import { Trash2 } from 'lucide-react';
@@ -36,6 +37,7 @@ interface ComplianceTaskManagerProps {
   onOpenWhatsApp: (task: MonthlyTask) => void;
   onSelectClient: (clientId: string) => void;
   onAddNewTask?: (service?: string) => void;
+  onBulkGenerateInvoices?: (tasks: MonthlyTask[]) => Promise<void> | void;
   onGenerateMonthTasks?: (options: {
     period: string;
     includeGstr1: boolean;
@@ -74,6 +76,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   onSelectClient,
   onDelete,
   onAddNewTask,
+  onBulkGenerateInvoices,
   onGenerateMonthTasks,
   onClearGeneratedTasks,
   dueDayConfig = { gstr1: 11, gstr3b: 20, tds: 7 },
@@ -432,6 +435,21 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                   <Button size="sm" variant="primary" onClick={() => handleBulkStatusUpdate('Filed')}>
                     Filed
                   </Button>
+                  {onBulkGenerateInvoices && (
+                    <Button
+                      size="sm"
+                      variant="accent"
+                      icon={ReceiptText}
+                      onClick={async () => {
+                        const chosen = tasks.filter((t) => selectedTaskIds.includes(t.id));
+                        if (chosen.length === 0) return;
+                        await onBulkGenerateInvoices(chosen);
+                        setSelectedTaskIds([]);
+                      }}
+                    >
+                      Generate Invoices
+                    </Button>
+                  )}
                   <Button size="sm" variant="ghost" onClick={() => setSelectedTaskIds([])}>
                     Clear
                   </Button>

@@ -51,6 +51,8 @@ import { cleanWhatsAppPhone, sendToGroup, sendToIndividual, getClientPhoneOption
 import { SelectRecipientModal } from './SelectRecipientModal';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { findDebtorForBilling, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf } from '../utils/debtors';
+import { exportBatchInvoicesPdf } from '../utils/invoicePdf';
+import { FirmProfileSettings } from '../services/firmConfigService';
 
 interface InvoicesManagerProps {
   billings: OfficeBillingEntry[];
@@ -59,6 +61,7 @@ interface InvoicesManagerProps {
   monthlyTasks?: MonthlyTask[];
   quarterlyTasks?: MonthlyTask[];
   itrFilings?: ITRFiling[];
+  firmProfile?: FirmProfileSettings;
   canEdit?: boolean;
   onOpenInvoiceModal: (clientOrDebtor?: Client | DebtorRecord | null, prefillBilling?: OfficeBillingEntry) => void;
   onReceivePayment?: (
@@ -80,6 +83,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   monthlyTasks = [],
   quarterlyTasks = [],
   itrFilings = [],
+  firmProfile,
   canEdit = true,
   onOpenInvoiceModal,
   onReceivePayment,
@@ -91,6 +95,8 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'Billed' | 'Partially Paid' | 'Received' | 'Pending'>('all');
   const [oneDriveFilter, setOneDriveFilter] = useState<'all' | 'synced' | 'unsynced'>('all');
   const [selectedPeriod, setSelectedPeriod] = useState<string>('all');
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+  const [isExportingBatchPdf, setIsExportingBatchPdf] = useState(false);
   const [invoiceToDelete, setInvoiceToDelete] = useState<OfficeBillingEntry | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<OfficeBillingEntry | null>(null);
   const [viewingOneDriveDoc, setViewingOneDriveDoc] = useState<{
@@ -568,6 +574,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
       {/* Invoices Table Card */}
       <TableCard
         toolbar={
+          <>
           <Toolbar className="justify-between flex-wrap gap-2.5">
             <div className="flex items-center gap-2.5 flex-1 min-w-[240px]">
               <SearchInput
@@ -619,6 +626,35 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
               </Select>
             </div>
           </Toolbar>
+          {selectedInvoiceIds.length > 0 && (
+            <div className="flex items-center justify-between gap-3 px-3 h-10 bg-subtle border-b border-line text-xs animate-fade-in">
+              <span className="font-medium text-fg num">{selectedInvoiceIds.length} selected</span>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={Printer}
+                  disabled={isExportingBatchPdf}
+                  onClick={async () => {
+                    const chosen = sortedBillings.filter((b, i) => selectedInvoiceIds.includes(b.id || `${b.period}-${b.serialNo}-${i}`));
+                    if (chosen.length === 0) return;
+                    setIsExportingBatchPdf(true);
+                    try {
+                      await exportBatchInvoicesPdf(chosen, clients, debtors, firmProfile);
+                    } finally {
+                      setIsExportingBatchPdf(false);
+                    }
+                  }}
+                >
+                  {isExportingBatchPdf ? 'Generating PDF…' : `Export PDF (${selectedInvoiceIds.length})`}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setSelectedInvoiceIds([])}>
+                  Clear
+                </Button>
+              </div>
+            </div>
+          )}
+          </>
         }
         footer={
           sortedBillings.length > 0 ? (
@@ -636,6 +672,28 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
         <table className="data-table">
           <thead>
             <tr>
+              <th className="w-10 !pr-0">
+                <input
+                  type="checkbox"
+                  aria-label="Select all invoices"
+                  checked={
+                    paginatedBillings.length > 0 &&
+                    paginatedBillings.every((b, idx) =>
+                      selectedInvoiceIds.includes(b.id || `${b.period}-${b.serialNo}-${idx}`)
+                    )
+                  }
+                  onChange={() => {
+                    const pageKeys = paginatedBillings.map((b, idx) => b.id || `${b.period}-${b.serialNo}-${idx}`);
+                    const allSelected = pageKeys.length > 0 && pageKeys.every((k) => selectedInvoiceIds.includes(k));
+                    if (allSelected) {
+                      setSelectedInvoiceIds((prev) => prev.filter((id) => !pageKeys.includes(id)));
+                    } else {
+                      setSelectedInvoiceIds((prev) => Array.from(new Set([...prev, ...pageKeys])));
+                    }
+                  }}
+                  className="h-3.5 w-3.5 cursor-pointer align-middle"
+                />
+              </th>
               <th className="w-10 text-right">#</th>
               <th>Invoice No</th>
               <th>Date</th>
@@ -677,6 +735,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
               </tr>
             ) : (
               paginatedBillings.map((b, idx) => {
+                const rowKey = b.id || `${b.period}-${b.serialNo}-${idx}`;
                 const rowNum = (page - 1) * pageSize + idx + 1;
                 const total = invoiceTotalOf(b);
                 const balanceDue = invoiceBalanceDueOf(b);
@@ -693,7 +752,20 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                 });
 
                 return (
-                  <tr key={b.id || `${b.period}-${b.serialNo}-${idx}`}>
+                  <tr key={rowKey}>
+                    <td className="!pr-0">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${b.clientName}`}
+                        checked={selectedInvoiceIds.includes(rowKey)}
+                        onChange={() =>
+                          setSelectedInvoiceIds((prev) =>
+                            prev.includes(rowKey) ? prev.filter((id) => id !== rowKey) : [...prev, rowKey]
+                          )
+                        }
+                        className="h-3.5 w-3.5 cursor-pointer align-middle"
+                      />
+                    </td>
                     <td className="num text-right text-fg-faint text-xs">{b.serialNo || rowNum}</td>
                     <td>
                       <span className="font-mono text-xs font-semibold text-fg">

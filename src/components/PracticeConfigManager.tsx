@@ -3,8 +3,10 @@ import * as XLSX from 'xlsx';
 import { SlidersHorizontal, Plus, X, Check, RefreshCw, AlertCircle, MessageSquare, Building2, Download, Upload, RotateCcw, Settings2, ShieldCheck, Palette } from 'lucide-react';
 import {
   AppPreferences,
+  DEFAULT_INVOICE_SERVICE_TEMPLATES,
   DEFAULT_WHATSAPP_TEMPLATES,
   FirmProfileSettings,
+  InvoiceServiceTemplate,
   WhatsAppTemplateSettings,
   renderTemplate,
 } from '../services/firmConfigService';
@@ -124,6 +126,27 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
 
   // -------------------------------------------------- preferences
   const [prefs, setPrefs] = useState<AppPreferences>(preferences);
+  const [invoiceTemplates, setInvoiceTemplates] = useState<InvoiceServiceTemplate[]>(
+    preferences.invoiceServiceTemplates && preferences.invoiceServiceTemplates.length > 0
+      ? preferences.invoiceServiceTemplates
+      : DEFAULT_INVOICE_SERVICE_TEMPLATES
+  );
+  const [invTplMsg, showInvTplMsg] = useFeedback();
+  const saveInvoiceTemplates = async (nextList = invoiceTemplates) => {
+    const cleaned = nextList
+      .filter((t) => t.label.trim() || t.description.trim())
+      .map((t) => ({
+        ...t,
+        label: t.label.trim() || t.description.trim().slice(0, 28),
+        description: t.description.trim() || t.label.trim(),
+        sacCode: t.sacCode?.trim() || undefined,
+      }));
+    const nextPrefs = { ...prefs, invoiceServiceTemplates: cleaned };
+    setPrefs(nextPrefs);
+    setInvoiceTemplates(cleaned);
+    const res = await onSavePreferences(nextPrefs);
+    showInvTplMsg(res.error ? `Not saved: ${res.error}` : 'Saved', !!res.error);
+  };
   useEffect(() => setPrefs(preferences), [preferences]);
   const [prefsMsg, showPrefsMsg] = useFeedback();
   const prefsDirty = JSON.stringify(prefs) !== JSON.stringify(preferences);
@@ -569,6 +592,97 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
         )}
 
         {section === 'templates' && (
+          <div className="space-y-6">
+          <Card>
+            <CardHeader
+              title="Invoice professional service templates"
+              description="Dropdown options shown in the Invoice Generator under Professional Services"
+              actions={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={Plus}
+                  onClick={() =>
+                    setInvoiceTemplates((prev) => [
+                      ...prev,
+                      { id: `tpl-${Date.now()}`, label: '', description: '', sacCode: '', defaultAmount: 0 },
+                    ])
+                  }
+                >
+                  Add Template
+                </Button>
+              }
+            />
+            <div className="p-4 space-y-2.5">
+              {invoiceTemplates.map((tpl, idx) => (
+                <div key={tpl.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <Input
+                    placeholder="Short label (e.g. GST Compliance)"
+                    value={tpl.label}
+                    onChange={(e) =>
+                      setInvoiceTemplates((prev) => prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))
+                    }
+                    className="sm:col-span-3 h-8 text-xs"
+                  />
+                  <Input
+                    placeholder="Invoice line description"
+                    value={tpl.description}
+                    onChange={(e) =>
+                      setInvoiceTemplates((prev) => prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)))
+                    }
+                    className="sm:col-span-5 h-8 text-xs"
+                  />
+                  <Input
+                    placeholder="SAC (opt.)"
+                    value={tpl.sacCode || ''}
+                    onChange={(e) =>
+                      setInvoiceTemplates((prev) => prev.map((x, i) => (i === idx ? { ...x, sacCode: e.target.value } : x)))
+                    }
+                    className="sm:col-span-2 h-8 text-xs font-mono"
+                  />
+                  <div className="sm:col-span-2 flex items-center gap-1.5">
+                    <Input
+                      type="number"
+                      min="0"
+                      placeholder="₹"
+                      value={tpl.defaultAmount ?? ''}
+                      onChange={(e) =>
+                        setInvoiceTemplates((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, defaultAmount: Number(e.target.value) || 0 } : x))
+                        )
+                      }
+                      className="h-8 text-xs font-mono text-right"
+                    />
+                    <IconButton
+                      icon={X}
+                      label="Remove template"
+                      size="sm"
+                      onClick={() => setInvoiceTemplates((prev) => prev.filter((_, i) => i !== idx))}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="px-4 py-3 border-t border-line bg-subtle/60 flex items-center justify-between gap-3">
+              <Button
+                variant="ghost"
+                icon={RotateCcw}
+                onClick={() => {
+                  setInvoiceTemplates(DEFAULT_INVOICE_SERVICE_TEMPLATES);
+                  saveInvoiceTemplates(DEFAULT_INVOICE_SERVICE_TEMPLATES);
+                }}
+              >
+                Restore Defaults
+              </Button>
+              <div className="flex items-center gap-3">
+                {invTplMsg && <Saved error={invTplMsg.error}>{invTplMsg.text}</Saved>}
+                <Button variant="primary" onClick={() => saveInvoiceTemplates()}>
+                  Save Service Templates
+                </Button>
+              </div>
+            </div>
+          </Card>
+
           <Card>
             <CardHeader title="Message templates" description="WhatsApp text sent to clients" />
             <div className="p-4 space-y-5">
@@ -639,6 +753,97 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
               </div>
             </div>
           </Card>
+
+          <Card>
+            <CardHeader
+              title="Invoice professional service templates"
+              description="Dropdown options shown in the Invoice Generator under Professional Services"
+              actions={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={Plus}
+                  onClick={() =>
+                    setInvoiceTemplates((prev) => [
+                      ...prev,
+                      { id: `tpl-${Date.now()}`, label: '', description: '', sacCode: '', defaultAmount: 0 },
+                    ])
+                  }
+                >
+                  Add Template
+                </Button>
+              }
+            />
+            <div className="p-4 space-y-2.5">
+              {invoiceTemplates.map((tpl, idx) => (
+                <div key={tpl.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <Input
+                    placeholder="Short label (e.g. GST Compliance)"
+                    value={tpl.label}
+                    onChange={(e) =>
+                      setInvoiceTemplates((prev) => prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))
+                    }
+                    className="sm:col-span-3 h-8 text-xs"
+                  />
+                  <Input
+                    placeholder="Invoice line description"
+                    value={tpl.description}
+                    onChange={(e) =>
+                      setInvoiceTemplates((prev) => prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)))
+                    }
+                    className="sm:col-span-5 h-8 text-xs"
+                  />
+                  <Input
+                    placeholder="SAC (opt.)"
+                    value={tpl.sacCode || ''}
+                    onChange={(e) =>
+                      setInvoiceTemplates((prev) => prev.map((x, i) => (i === idx ? { ...x, sacCode: e.target.value } : x)))
+                    }
+                    className="sm:col-span-2 h-8 text-xs font-mono"
+                  />
+                  <div className="sm:col-span-2 flex items-center gap-1.5">
+                    <Input
+                      type="number"
+                      min="0"
+                      placeholder="₹"
+                      value={tpl.defaultAmount ?? ''}
+                      onChange={(e) =>
+                        setInvoiceTemplates((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, defaultAmount: Number(e.target.value) || 0 } : x))
+                        )
+                      }
+                      className="h-8 text-xs font-mono text-right"
+                    />
+                    <IconButton
+                      icon={X}
+                      label="Remove template"
+                      size="sm"
+                      onClick={() => setInvoiceTemplates((prev) => prev.filter((_, i) => i !== idx))}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="px-4 py-3 border-t border-line bg-subtle/60 flex items-center justify-between gap-3">
+              <Button
+                variant="ghost"
+                icon={RotateCcw}
+                onClick={() => {
+                  setInvoiceTemplates(DEFAULT_INVOICE_SERVICE_TEMPLATES);
+                  saveInvoiceTemplates(DEFAULT_INVOICE_SERVICE_TEMPLATES);
+                }}
+              >
+                Restore Defaults
+              </Button>
+              <div className="flex items-center gap-3">
+                {invTplMsg && <Saved error={invTplMsg.error}>{invTplMsg.text}</Saved>}
+                <Button variant="primary" onClick={() => saveInvoiceTemplates()}>
+                  Save Service Templates
+                </Button>
+              </div>
+            </div>
+          </Card>
+          </div>
         )}
 
         {section === 'firm' && (

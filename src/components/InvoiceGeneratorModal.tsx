@@ -19,7 +19,7 @@ import {
 // @ts-ignore
 import html2pdf from 'html2pdf.js';
 import { Client, DebtorRecord, OfficeBillingEntry } from '../types/crm';
-import { AppPreferences, FirmProfileSettings, FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
+import { AppPreferences, DEFAULT_INVOICE_SERVICE_TEMPLATES, FirmProfileSettings, FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
 import { numberToWordsINR } from '../utils/numberToWords';
 import { sendToIndividual, sendToGroup, cleanWhatsAppPhone, dispatchAppToast, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
 import { Badge, Button, IconButton, Input, Modal, Segmented, Select, formatINR, cn } from './ui';
@@ -31,6 +31,7 @@ export interface InvoiceLineItem {
   description: string;
   amount: number;
   sacCode?: string;
+  month?: string;
   itemType?: 'service' | 'expense';
 }
 
@@ -464,9 +465,33 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
     return isNaN(num) ? 0 : num;
   };
 
-  const handleUpdateService = (id: string, field: 'description' | 'amount' | 'sacCode', value: any) => {
+  const serviceTemplates = useMemo(
+    () => (preferences?.invoiceServiceTemplates && preferences.invoiceServiceTemplates.length > 0
+      ? preferences.invoiceServiceTemplates
+      : DEFAULT_INVOICE_SERVICE_TEMPLATES),
+    [preferences?.invoiceServiceTemplates]
+  );
+
+  const handleUpdateService = (id: string, field: 'description' | 'amount' | 'sacCode' | 'month', value: any) => {
     setServices((prev) =>
       prev.map((s) => (s.id === id ? { ...s, [field]: field === 'amount' ? sanitizeAmount(value) : value } : s))
+    );
+  };
+
+  const handleApplyServiceTemplate = (id: string, templateId: string) => {
+    const tpl = serviceTemplates.find((t) => t.id === templateId);
+    if (!tpl) return;
+    setServices((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? {
+              ...s,
+              description: tpl.description,
+              sacCode: tpl.sacCode ?? s.sacCode,
+              amount: tpl.defaultAmount !== undefined ? tpl.defaultAmount : s.amount,
+            }
+          : s
+      )
     );
   };
 
@@ -1141,25 +1166,48 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
               </Button>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {services.map((item, idx) => (
-                <div key={item.id} className="flex items-center gap-1.5">
-                  <span className="text-2xs text-fg-subtle font-mono w-4 shrink-0 text-center">
-                    {idx + 1}
-                  </span>
-                  <Input
-                    placeholder="Description of service"
-                    value={item.description}
-                    onChange={(e) => handleUpdateService(item.id, 'description', e.target.value)}
-                    className="h-7 text-xs flex-1"
-                  />
-                  <Input
-                    placeholder="SAC"
-                    value={item.sacCode || ''}
-                    onChange={(e) => handleUpdateService(item.id, 'sacCode', e.target.value)}
-                    className="h-7 text-xs w-16 text-center font-mono"
-                    title="SAC Code (e.g. 998231)"
-                  />
+                <div key={item.id} className="space-y-1.5 pb-2 border-b border-line/50 last:border-b-0 last:pb-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-2xs text-fg-subtle font-mono w-4 shrink-0 text-center">
+                      {idx + 1}
+                    </span>
+                    <select
+                      aria-label="Service template"
+                      value={serviceTemplates.find((t) => t.description === item.description)?.id || ''}
+                      onChange={(e) => handleApplyServiceTemplate(item.id, e.target.value)}
+                      className="h-7 rounded-[6px] border border-line-strong bg-surface px-1.5 text-xs text-fg focus:outline-none focus:ring-2 focus:ring-accent/30 max-w-[145px] shrink-0"
+                    >
+                      <option value="">Template…</option>
+                      {serviceTemplates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                    <Input
+                      placeholder="Description of service"
+                      value={item.description}
+                      onChange={(e) => handleUpdateService(item.id, 'description', e.target.value)}
+                      className="h-7 text-xs flex-1 min-w-0"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 pl-5">
+                    <Input
+                      placeholder="Month (opt.)"
+                      value={item.month || ''}
+                      onChange={(e) => handleUpdateService(item.id, 'month', e.target.value)}
+                      className="h-7 text-xs w-28"
+                      title="Optional month/period (e.g. Nov 2026)"
+                    />
+                    <Input
+                      placeholder="SAC (opt.)"
+                      value={item.sacCode || ''}
+                      onChange={(e) => handleUpdateService(item.id, 'sacCode', e.target.value)}
+                      className="h-7 text-xs w-20 text-center font-mono"
+                      title="Optional SAC code"
+                    />
                   <div className="relative w-24 shrink-0">
                     <span className="absolute left-2 top-1 text-xs text-fg-subtle">₹</span>
                     <Input
@@ -1180,6 +1228,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                       className="text-fg-subtle hover:text-danger shrink-0"
                     />
                   )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1485,7 +1534,8 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
             };
 
             const label: React.CSSProperties = { fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: MUTED };
-            const showSac = [...services, ...expenses].some((s) => s.sacCode);
+            const showSac = [...services, ...expenses].some((s) => Boolean(s.sacCode?.trim()));
+            const showMonth = [...services, ...expenses].some((s) => Boolean(s.month?.trim()));
             const cell: React.CSSProperties = { padding: '12px 0', borderBottom: `1px solid ${RULE}`, verticalAlign: 'top', fontSize: 12 };
             let n = 0;
             return (
@@ -1565,6 +1615,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                     <tr>
                       <th style={{ ...label, textAlign: 'left', width: 32, paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>#</th>
                       <th style={{ ...label, textAlign: 'left', paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>Description</th>
+                      {showMonth && <th style={{ ...label, textAlign: 'left', width: 92, paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>Month</th>}
                       {showSac && <th style={{ ...label, textAlign: 'left', width: 76, paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>SAC</th>}
                       <th style={{ ...label, textAlign: 'right', width: 130, paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>Amount (₹)</th>
                     </tr>
@@ -1574,6 +1625,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                       <tr key={item.id}>
                         <td style={{ ...cell, ...numStyle, color: MUTED, fontWeight: 600 }}>{String(++n).padStart(2, '0')}</td>
                         <td style={{ ...cell, fontWeight: 600, paddingRight: 16, color: INK }}>{item.description || '—'}</td>
+                        {showMonth && <td style={{ ...cell, ...numStyle, color: MUTED, fontWeight: 500 }}>{item.month || ''}</td>}
                         {showSac && <td style={{ ...cell, ...numStyle, color: MUTED, fontWeight: 500 }}>{item.sacCode || ''}</td>}
                         <td style={{ ...cell, ...numStyle, textAlign: 'right', fontWeight: 600, color: INK, fontSize: 12.5 }}>{item.amount > 0 ? formatINR(item.amount) : '—'}</td>
                       </tr>
@@ -1581,13 +1633,14 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                     {expenses.length > 0 && (
                       <tr>
                         <td />
-                        <td colSpan={showSac ? 3 : 2} style={{ ...label, paddingTop: 18, paddingBottom: 6 }}>Reimbursement expenses :</td>
+                        <td colSpan={2 + (showMonth ? 1 : 0) + (showSac ? 1 : 0)} style={{ ...label, paddingTop: 18, paddingBottom: 6 }}>Reimbursement expenses :</td>
                       </tr>
                     )}
                     {expenses.map((item) => (
                       <tr key={item.id}>
                         <td style={cell} />
                         <td style={{ ...cell, fontWeight: 600, paddingRight: 16, color: INK }}>{item.description || '—'}</td>
+                        {showMonth && <td style={{ ...cell, ...numStyle, color: MUTED, fontWeight: 500 }}>{item.month || ''}</td>}
                         {showSac && <td style={{ ...cell, ...numStyle, color: MUTED, fontWeight: 500 }}>{item.sacCode || ''}</td>}
                         <td style={{ ...cell, ...numStyle, textAlign: 'right', fontWeight: 600, color: INK, fontSize: 12.5 }}>{item.amount > 0 ? formatINR(item.amount) : '—'}</td>
                       </tr>
@@ -1596,6 +1649,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                       <tr>
                         <td style={cell} />
                         <td style={{ ...cell, fontWeight: 600, paddingRight: 16, color: INK }}>Outstanding as on {formattedDate}</td>
+                        {showMonth && <td style={cell} />}
                         {showSac && <td style={cell} />}
                         <td style={{ ...cell, ...numStyle, textAlign: 'right', fontWeight: 600, color: INK, fontSize: 12.5 }}>{formatINR(debtorBalance)}</td>
                       </tr>

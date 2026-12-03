@@ -163,7 +163,7 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
     else setView(nextMonth);
   };
   const [searchQuery, setSearchQuery] = useState('');
-  const [balanceFilter, setBalanceFilter] = useState<'all' | 'due' | 'cleared'>('all');
+  const [balanceFilter, setBalanceFilter] = useState<'all' | 'due' | 'cleared'>('due');
   const [agingFilter, setAgingFilter] = useState<string>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
   const [entityTypeFilter, setEntityTypeFilter] = useState<string>('all');

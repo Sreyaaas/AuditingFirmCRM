@@ -34,6 +34,23 @@ export interface FirmProfileSettings {
   oneDriveRootUrl?: string;
 }
 
+export interface InvoiceServiceTemplate {
+  id: string;
+  label: string;
+  description: string;
+  sacCode?: string;
+  defaultAmount?: number;
+}
+
+export const DEFAULT_INVOICE_SERVICE_TEMPLATES: InvoiceServiceTemplate[] = [
+  { id: 'tpl-gst', label: 'GST Compliance', description: 'Professional fees for GST Compliance & Return Filing', sacCode: '998231', defaultAmount: 3000 },
+  { id: 'tpl-acct', label: 'Accounting & Bookkeeping', description: 'Professional fees for Accounting & Bookkeeping', sacCode: '998222', defaultAmount: 5000 },
+  { id: 'tpl-tds', label: 'TDS Return Filing', description: 'Professional fees for TDS Return Filing', sacCode: '998231', defaultAmount: 2500 },
+  { id: 'tpl-itr', label: 'Income Tax Return', description: 'Professional fees for Income Tax Return Filing', sacCode: '998231', defaultAmount: 3500 },
+  { id: 'tpl-audit', label: 'Tax / Statutory Audit', description: 'Professional fees for Tax & Statutory Audit', sacCode: '998221', defaultAmount: 15000 },
+  { id: 'tpl-roc', label: 'ROC Compliance', description: 'Professional fees for ROC Annual Filing', sacCode: '998239', defaultAmount: 5000 },
+];
+
 /** Admin-configurable behaviour of the CRM. */
 export interface AppPreferences {
   /** Financial year label shown across the app, e.g. "2026-27". */
@@ -56,6 +73,8 @@ export interface AppPreferences {
   gstr1DueDay?: number;
   gstr3bDueDay?: number;
   tdsDueDay?: number;
+  /** Editable templates for Invoice Professional Services dropdown. */
+  invoiceServiceTemplates?: InvoiceServiceTemplate[];
 }
 
 const STORAGE_KEY_WHATSAPP = 'sa_crm_whatsapp_templates';
@@ -106,6 +125,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   gstr1DueDay: 11,
   gstr3bDueDay: 20,
   tdsDueDay: 7,
+  invoiceServiceTemplates: DEFAULT_INVOICE_SERVICE_TEMPLATES,
 };
 
 const readLocal = <T>(key: string, fallback: T): T => {

@@ -15,10 +15,12 @@ import {
 } from 'lucide-react';
 import {
   Client,
+  DebtorRecord,
   MasterDataCategory,
   MasterDataRecord,
   MasterPeriodValues,
 } from '../types/crm';
+import { findDebtorForClient } from '../utils/debtors';
 import {
   Badge,
   Button,
@@ -68,6 +70,8 @@ interface MasterDataManagerProps {
   onBulkSaveRecords: (records: MasterDataRecord[]) => Promise<void> | void;
   onDeleteRecord: (id: string) => Promise<void> | void;
   onStartNextPeriod: (category: MasterDataCategory, nextKey: string) => Promise<void> | void;
+  debtors?: DebtorRecord[];
+  onImportToClients?: (items: Array<{ record: MasterDataRecord; outstandingAmount: number }>) => Promise<void> | void;
 }
 
 const CONSTITUTION_OPTIONS = [
@@ -154,6 +158,8 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
   onBulkSaveRecords,
   onDeleteRecord,
   onStartNextPeriod,
+  debtors = [],
+  onImportToClients,
 }) => {
   const [activeCategory, setActiveCategory] = useState<MasterDataCategory>('monthly-gst');
   const tabConfig = getTabConfig(activeCategory);
@@ -246,6 +252,11 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
     return filteredRows.slice(start, start + pageSize);
   }, [filteredRows, page]);
 
+  const getDebtorOutstanding = (clientName: string, fallback: number) => {
+    const matched = findDebtorForClient(debtors, { tradeName: clientName, name: clientName } as Client);
+    return matched ? matched.currentBalance : fallback;
+  };
+
   // KPI metrics for current view
   const totals = useMemo(() => {
     let fees = 0;
@@ -257,16 +268,19 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
       fees += v.professionalFees;
       tax += v.taxPayable;
       oop += v.oopExpenses;
-      outstanding += v.currentOutstanding;
+      outstanding += getDebtorOutstanding(r.clientName, v.currentOutstanding);
     }
     return { fees, tax, oop, outstanding };
-  }, [filteredRows, selectedPeriod]);
+  }, [filteredRows, selectedPeriod, debtors]);
 
   // Modals state
   const [editingRecord, setEditingRecord] = useState<MasterDataRecord | null>(null);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<MasterDataRecord | null>(null);
   const [confirmStartNext, setConfirmStartNext] = useState(false);
+  const [isImportClientsOpen, setIsImportClientsOpen] = useState(false);
+  const [selectedImportIds, setSelectedImportIds] = useState<string[]>([]);
+  const [importOutstandings, setImportOutstandings] = useState<Record<string, string>>({});
 
   // Excel import state
   const fileRef = useRef<HTMLInputElement>(null);
@@ -391,6 +405,21 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
         description={`${tabConfig.description} Changes in a period carry forward automatically.`}
         actions={
           <>
+            {canEdit && onImportToClients && (
+              <Button
+                variant="secondary"
+                icon={Plus}
+                onClick={() => {
+                  const existingNames = new Set(clients.map((c) => (c.tradeName || c.name).trim().toLowerCase()));
+                  const unlinked = filteredRows.filter((r) => !existingNames.has(r.clientName.trim().toLowerCase()));
+                  setSelectedImportIds(unlinked.map((r) => r.id));
+                  setImportOutstandings({});
+                  setIsImportClientsOpen(true);
+                }}
+              >
+                Import to Clients
+              </Button>
+            )}
             {canEdit && (
               <Button
                 variant="primary"
@@ -704,13 +733,13 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
                         onCommit={(v) => handleInlineAmountChange(record, 'oopExpenses', v)}
                       />
                     </td>
-                    <td className="text-right">
-                      <InlineAmountCell
-                        value={vals.currentOutstanding}
-                        disabled={!canEdit}
-                        highlightZero
-                        onCommit={(v) => handleInlineAmountChange(record, 'currentOutstanding', v)}
-                      />
+                    <td className="num text-right text-fg whitespace-nowrap">
+                      {(() => {
+                        const bal = getDebtorOutstanding(record.clientName, vals.currentOutstanding);
+                        if (bal > 0) return <span className="font-medium text-danger">{formatINR(bal)}</span>;
+                        if (bal < 0) return <span className="font-medium text-success">−{formatINR(Math.abs(bal))}</span>;
+                        return <span className="text-fg-faint">—</span>;
+                      })()}
                     </td>
                     {canEdit && (
                       <td className="text-right whitespace-nowrap">
@@ -882,6 +911,103 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
           </div>
         )}
       </Modal>
+      {/* Import to Clients Modal */}
+      {isImportClientsOpen && onImportToClients && (
+        <Modal
+          isOpen={isImportClientsOpen}
+          onClose={() => setIsImportClientsOpen(false)}
+          title="Import Master Data to Clients"
+          description="Select clients to add to the Clients directory and optionally set an opening outstanding amount in Debtors."
+          size="lg"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setIsImportClientsOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={selectedImportIds.length === 0}
+                onClick={async () => {
+                  const chosen = filteredRows
+                    .filter((r) => selectedImportIds.includes(r.id))
+                    .map((r) => ({
+                      record: r,
+                      outstandingAmount: Number(importOutstandings[r.id] || 0) || 0,
+                    }));
+                  await onImportToClients(chosen);
+                  setIsImportClientsOpen(false);
+                }}
+              >
+                Import {selectedImportIds.length} Client{selectedImportIds.length === 1 ? '' : 's'}
+              </Button>
+            </>
+          }
+        >
+          {(() => {
+            const existingNames = new Set(clients.map((c) => (c.tradeName || c.name).trim().toLowerCase()));
+            const unlinked = filteredRows.filter((r) => !existingNames.has(r.clientName.trim().toLowerCase()));
+            if (unlinked.length === 0) {
+              return <EmptyState title="All clients are already in Clients" description="Every client in this view already exists in your Clients directory." />;
+            }
+            return (
+              <div className="max-h-[55vh] overflow-y-auto border border-line rounded-lg">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th className="w-10 !pr-0">
+                        <input
+                          type="checkbox"
+                          checked={unlinked.length > 0 && unlinked.every((r) => selectedImportIds.includes(r.id))}
+                          onChange={() => {
+                            const allSelected = unlinked.every((r) => selectedImportIds.includes(r.id));
+                            setSelectedImportIds(allSelected ? [] : unlinked.map((r) => r.id));
+                          }}
+                          className="h-3.5 w-3.5 cursor-pointer"
+                        />
+                      </th>
+                      <th>Client</th>
+                      <th>Constitution</th>
+                      <th className="text-right w-40">Outstanding (₹, opt.)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {unlinked.map((r) => (
+                      <tr key={r.id}>
+                        <td className="!pr-0">
+                          <input
+                            type="checkbox"
+                            checked={selectedImportIds.includes(r.id)}
+                            onChange={() =>
+                              setSelectedImportIds((prev) =>
+                                prev.includes(r.id) ? prev.filter((id) => id !== r.id) : [...prev, r.id]
+                              )
+                            }
+                            className="h-3.5 w-3.5 cursor-pointer"
+                          />
+                        </td>
+                        <td className="font-medium text-fg">{r.clientName}</td>
+                        <td className="text-xs text-fg-muted">{r.legalConstitution}</td>
+                        <td className="text-right">
+                          <Input
+                            type="number"
+                            min="0"
+                            placeholder="0"
+                            value={importOutstandings[r.id] || ''}
+                            onChange={(e) =>
+                              setImportOutstandings((prev) => ({ ...prev, [r.id]: e.target.value }))
+                            }
+                            className="h-7 text-xs font-mono text-right w-32 ml-auto"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+        </Modal>
+      )}
     </div>
   );
 };

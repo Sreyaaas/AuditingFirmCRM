@@ -12,7 +12,7 @@ export interface NewClientModalProps {
   nextClientCode?: string;
   clientToEdit?: Client | null;
   initialClient?: Client | null;
-  onAddClient?: (newClient: Client) => Promise<void> | void;
+  onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<void> | void;
   onUpdateClient?: (updatedClient: Client) => Promise<void> | void;
   onSaveClient?: (client: Client) => Promise<void> | void;
 }
@@ -51,6 +51,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
   const [isRecurringStatutory, setIsRecurringStatutory] = useState<boolean>(activeClient ? activeClient.isRecurringStatutory : false);
   const [oneDriveFolderUrl, setOneDriveFolderUrl] = useState<string>(activeClient ? activeClient.oneDriveFolderUrl : FIRM_ONEDRIVE_ROOT_URL);
   const [status, setStatus] = useState<'Active' | 'Archived' | 'On Hold'>(activeClient ? activeClient.status : 'Active');
+  const [initialOutstanding, setInitialOutstanding] = useState<string>('');
   const [gstUsername, setGstUsername] = useState(activeClient?.gstUsername || '');
   const [gstPassword, setGstPassword] = useState(activeClient?.gstPassword || '');
   const [itUsername, setItUsername] = useState(activeClient?.itUsername || '');
@@ -185,7 +186,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
       };
 
       if (onAddClient) {
-        await onAddClient(newClient);
+        await onAddClient(newClient, Number(initialOutstanding) || 0);
       } else if (onSaveClient) {
         await onSaveClient(newClient);
       }
@@ -301,6 +302,18 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
                 <option value="Archived">Archived</option>
               </Select>
             </Field>
+            {!isEditing && (
+              <Field label="Outstanding Amount (₹, Optional)" hint="Creates an opening balance in Debtors">
+                <Input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={initialOutstanding}
+                  onChange={(e) => setInitialOutstanding(e.target.value)}
+                  className="num font-mono"
+                />
+              </Field>
+            )}
           </div>
 
           <Field label="SharePoint / OneDrive Folder URL" hint="Cloud folder link for this client's documents">

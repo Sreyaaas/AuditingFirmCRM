@@ -95,6 +95,7 @@ import {
   getStoredWhatsAppTemplates,
   loadRemoteSettings,
   savePreferences,
+  FIRM_ONEDRIVE_ROOT_URL,
   saveStoredFirmProfile,
   saveStoredWhatsAppTemplates,
 } from './services/firmConfigService';
@@ -117,6 +118,7 @@ import {
   monthLabel,
   nextMonthKey,
   startMonth,
+  recalcDebtor,
 } from './utils/debtors';
 import { autoAdvanceMasterDataToIST, getValuesForPeriod, isVisibleInPeriod, startNextMasterPeriod } from './utils/masterData';
 import type { DebtorWorkbookResult } from './utils/debtorWorkbook';
@@ -738,7 +740,7 @@ export function App() {
   };
 
   // ------------------------------------------------------- clients & tasks
-  const handleAddNewClient = async (newClient: Client) => {
+  const handleAddNewClient = async (newClient: Client, initialOutstanding = 0) => {
     setClients((prev) => [newClient, ...prev]);
     showToast(`${newClient.tradeName} added`);
     addActivityLog('Client added', `${newClient.name} (${newClient.clientCode})`, newClient.name, 'Client');
@@ -749,6 +751,24 @@ export function App() {
     }
 
     const realClientId = res.id || newClient.id;
+    if (initialOutstanding > 0) {
+      const month = currentMonthKey();
+      const debtor: DebtorRecord = recalcDebtor({
+        id: `deb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        sNo: debtors.length + 1,
+        clientId: realClientId,
+        clientName: newClient.tradeName,
+        entityType: newClient.entityType,
+        assignedStaff: staffList.find((s) => s.id === newClient.assignedStaffId)?.name || 'Ameen',
+        phone: newClient.phone,
+        months: [{ month, opening: initialOutstanding, received: 0, billed: 0 }],
+        currentBalance: initialOutstanding,
+        status: 'Pending',
+        agingBucket: '0-30 Days',
+      });
+      setDebtors((prev) => [debtor, ...prev]);
+      await saveDebtorToDb(debtor);
+    }
     const persistedClient = realClientId !== newClient.id ? { ...newClient, id: realClientId } : newClient;
     if (realClientId !== newClient.id) {
       setClients((prev) => prev.map((c) => (c.id === newClient.id ? persistedClient : c)));
@@ -1116,6 +1136,65 @@ export function App() {
       invoice.clientName,
       'Payment'
     );
+  };
+
+  const handleBulkGenerateInvoices = async (
+    items: Array<{ clientId?: string; clientName: string; filingType?: string; period?: string; estimatedFee?: number }>
+  ) => {
+    if (items.length === 0) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const periodKey = today.slice(0, 7) || currentMonthKey();
+    let nextNum = preferences.nextInvoiceNumber || 1;
+    const prefix = preferences.invoicePrefix || 'SA/';
+    const created: OfficeBillingEntry[] = [];
+
+    for (const item of items) {
+      const matchedClient = clients.find(
+        (c) =>
+          (item.clientId && c.id === item.clientId) ||
+          c.tradeName.trim().toLowerCase() === item.clientName.trim().toLowerCase() ||
+          c.name.trim().toLowerCase() === item.clientName.trim().toLowerCase()
+      );
+      const matchedDebtor = findDebtorForBilling(debtors, clients, {
+        clientId: item.clientId || matchedClient?.id,
+        clientName: item.clientName,
+      });
+      const fee = item.estimatedFee || matchedClient?.monthlyAuditFee || 0;
+      const desc = `Professional fees for ${item.filingType || 'Compliance'}${item.period ? ` (${item.period})` : ''}`;
+      const invNo = `${prefix}${String(nextNum++).padStart(4, '0')}`;
+      const entry: OfficeBillingEntry = {
+        id: `bill-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        serialNo: billings.length + created.length + 1,
+        date: today,
+        period: periodKey,
+        clientId: item.clientId || matchedClient?.id,
+        debtorId: matchedDebtor?.id,
+        clientName: matchedClient?.tradeName || item.clientName,
+        natureOfService: desc,
+        professionalIncome: fee,
+        oopExpenses: 0,
+        invoiceNumber: invNo,
+        billingStatus: 'Pending',
+        user: currentUser?.name || 'Staff',
+        lineItems: [
+          {
+            id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            description: desc,
+            amount: fee,
+            month: item.period,
+            itemType: 'service',
+          },
+        ],
+      };
+      created.push(entry);
+    }
+
+    setBillings((prev) => [...created, ...prev]);
+    await Promise.all(created.map((b) => saveBillingToDb(b)));
+    const nextPrefs = { ...preferences, nextInvoiceNumber: nextNum };
+    setPreferences(nextPrefs);
+    savePreferences(nextPrefs);
+    showToast(`Created ${created.length} draft invoice(s) in Invoices & Billing`);
   };
 
   const handleRecordBilling = async (billingData: {
@@ -1587,6 +1666,7 @@ export function App() {
                 onOpenWhatsApp={(task) => openWhatsApp({ task })}
                 onSelectClient={handleSelectClient}
                 onAddNewTask={(service) => handleOpenNewTaskWithService('monthly', service, true)}
+                onBulkGenerateInvoices={canViewFees ? handleBulkGenerateInvoices : undefined}
                 dueDayConfig={{
                   gstr1: preferences.gstr1DueDay ?? 11,
                   gstr3b: preferences.gstr3bDueDay ?? 20,
@@ -1780,6 +1860,7 @@ export function App() {
                 onOpenWhatsApp={(task) => openWhatsApp({ task })}
                 onSelectClient={handleSelectClient}
                 onAddNewTask={(service) => handleOpenNewTaskWithService('quarterly', service, true)}
+                onBulkGenerateInvoices={canViewFees ? handleBulkGenerateInvoices : undefined}
                 onClearGeneratedTasks={
                   isAdmin
                     ? async (period) => {
@@ -1868,7 +1949,63 @@ export function App() {
               <MasterDataManager
                 records={masterData}
                 clients={clients}
+                debtors={debtors}
                 canEdit={Boolean(currentUser)}
+                onImportToClients={isAdmin ? async (items) => {
+                  const month = currentMonthKey();
+                  let nextCodeNum = clients.reduce((max, c) => {
+                    const m = /^C-(\d+)$/i.exec((c.clientCode || '').trim());
+                    return m ? Math.max(max, parseInt(m[1], 10)) : max;
+                  }, 0);
+                  const createdClients: Client[] = [];
+                  for (const { record, outstandingAmount } of items) {
+                    nextCodeNum += 1;
+                    const newClient: Client = {
+                      id: `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      clientCode: `C-${String(nextCodeNum).padStart(3, '0')}`,
+                      name: record.clientName,
+                      tradeName: record.clientName,
+                      entityType: (record.legalConstitution as any) || 'Proprietorship',
+                      gstin: record.category === 'monthly-gst' && record.username ? record.username : '',
+                      pan: record.category !== 'monthly-gst' && record.username ? record.username : '',
+                      contactPerson: '',
+                      phone: '',
+                      email: record.email || '',
+                      city: 'Kochi',
+                      isRecurringGST: record.category === 'monthly-gst',
+                      isRecurringStatutory: false,
+                      monthlyAuditFee: 0,
+                      assignedStaffId: staffList[0]?.id || 'staff-ameen',
+                      oneDriveFolderUrl: FIRM_ONEDRIVE_ROOT_URL,
+                      status: 'Active',
+                      gstUsername: record.category === 'monthly-gst' ? record.username : undefined,
+                      gstPassword: record.category === 'monthly-gst' ? record.password : undefined,
+                      itUsername: record.category !== 'monthly-gst' ? record.username : undefined,
+                      itPassword: record.category !== 'monthly-gst' ? record.password : undefined,
+                    };
+                    createdClients.push(newClient);
+                    setClients((prev) => [newClient, ...prev]);
+                    await saveClientToDb(newClient);
+                    if (outstandingAmount > 0) {
+                      const debtor: DebtorRecord = recalcDebtor({
+                        id: `deb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        sNo: debtors.length + 1,
+                        clientId: newClient.id,
+                        clientName: newClient.tradeName,
+                        entityType: newClient.entityType,
+                        assignedStaff: staffList[0]?.name || 'Ameen',
+                        phone: newClient.phone,
+                        months: [{ month, opening: outstandingAmount, received: 0, billed: 0 }],
+                        currentBalance: outstandingAmount,
+                        status: 'Pending',
+                        agingBucket: '0-30 Days',
+                      });
+                      setDebtors((prev) => [debtor, ...prev]);
+                      await saveDebtorToDb(debtor);
+                    }
+                  }
+                  showToast(`Imported ${createdClients.length} client(s) to Clients`);
+                } : undefined}
                 onSaveRecord={async (rec) => {
                   setMasterData((prev) => {
                     const exists = prev.some((x) => x.id === rec.id);
