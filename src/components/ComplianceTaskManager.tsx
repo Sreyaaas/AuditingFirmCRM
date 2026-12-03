@@ -516,7 +516,6 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
               <th className="min-w-[220px]">Client</th>
               <th>Return</th>
               <th>Owner</th>
-              <th>Due</th>
               <th>Status</th>
               <th className="text-right">Actions</th>
             </tr>
@@ -524,7 +523,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
           <tbody>
             {paginatedGroups.length === 0 ? (
               <tr>
-                <td colSpan={7} className="!h-auto">
+                <td colSpan={6} className="!h-auto">
                   <EmptyState title="No tasks match these filters" description="Try another status, return type or search term." />
                 </td>
               </tr>
@@ -600,13 +599,6 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                       <div className="flex items-center gap-2 whitespace-nowrap">
                         {staff && <Avatar initials={staff.initials} seed={staff.name} size="xs" />}
                         <span className={staff ? 'text-fg' : 'text-fg-faint'}>{staff?.name || 'Unassigned'}</span>
-                      </div>
-                    </td>
-                    <td className="py-2 whitespace-nowrap">
-                      <div className="space-y-1.5">
-                        {group.tasks.map((t) => (
-                          <div key={t.id}>{renderDueDateCell(t)}</div>
-                        ))}
                       </div>
                     </td>
                     <td className="py-2">

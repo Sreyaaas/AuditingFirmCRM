@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { SlidersHorizontal, Plus, X, Check, RefreshCw, AlertCircle, MessageSquare, Building2, Download, Upload, RotateCcw, Settings2, ShieldCheck, Palette } from 'lucide-react';
+import { SlidersHorizontal, Plus, X, Check, RefreshCw, AlertCircle, MessageSquare, Building2, Download, Upload, RotateCcw, Settings2, ShieldCheck, Palette, ChevronDown } from 'lucide-react';
 import {
   AppPreferences,
   DEFAULT_INVOICE_SERVICE_TEMPLATES,
@@ -178,6 +178,8 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
       </Button>
     </div>
   );
+
+  const [showAdvancedColours, setShowAdvancedColours] = useState(false);
 
   // -------------------------------------------------- lists
   const [activeCategory, setActiveCategory] = useState<string>('filing_types');
@@ -968,85 +970,112 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
             <Card>
               <CardHeader
                 title="Appearance"
-                description="Select a workspace theme palette. Theme preference is saved locally on this device."
+                description="Standard workspace themes with colour accents. Theme preference is saved locally on this device."
               />
               <div className="p-4 space-y-5">
-                {/* Light Themes */}
-                <div>
-                  <div className="text-xs font-semibold uppercase tracking-wider text-fg-subtle mb-2.5 flex items-center justify-between">
-                    <span>Light palettes</span>
-                    <span className="text-2xs font-normal text-fg-faint">5 styles</span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-                    {LIGHT_THEMES.map((t) => {
-                      const isSelected = activeTheme === t.id;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          title={t.description}
-                          onClick={() => (onSelectTheme || onSelectPalette)?.(t.id)}
-                          className={cn(
-                            'p-2 rounded-[6px] border text-left transition-colors flex flex-col gap-1.5 focus:outline-none focus:ring-1 focus:ring-accent',
-                            isSelected
-                              ? 'border-accent bg-accent/5 ring-1 ring-accent'
-                              : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
-                          )}
+                {/* Primary Themes: Firm Signature (Light) & Midnight Zinc (Dark) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {[...LIGHT_THEMES.filter((t) => t.id === 'navy-light'), ...DARK_THEMES.filter((t) => t.id === 'zinc-dark')].map((t) => {
+                    const isSelected = activeTheme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          (onSelectTheme || onSelectPalette)?.(t.id);
+                          if (!colourAccents) onToggleColourAccents?.(true);
+                        }}
+                        className={cn(
+                          'p-3 rounded-[6px] border text-left transition-colors flex flex-col gap-2 focus:outline-none focus:ring-1 focus:ring-accent',
+                          isSelected
+                            ? 'border-accent bg-accent/5 ring-1 ring-accent'
+                            : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
+                        )}
+                      >
+                        <div
+                          className="w-full h-8 rounded-[4px] border border-line-strong/30 flex items-center justify-between px-2.5"
+                          style={{ backgroundColor: t.canvas }}
                         >
-                          <div
-                            className="w-full h-7 rounded-[4px] border border-line-strong/30 flex items-center justify-between px-2"
-                            style={{ backgroundColor: t.canvas }}
-                          >
-                            <span
-                              className="w-2.5 h-2.5 rounded-[3px] shrink-0"
-                              style={{ backgroundColor: t.accent }}
-                            />
-                            {isSelected && <Check className="w-3.5 h-3.5 text-accent shrink-0" strokeWidth={2.5} />}
-                          </div>
-                          <span className="text-xs font-medium text-fg truncate w-full">{t.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                          <span className="w-3 h-3 rounded-[3px] shrink-0" style={{ backgroundColor: t.accent }} />
+                          {isSelected && <Check className="w-3.5 h-3.5 text-accent shrink-0" strokeWidth={2.5} />}
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-medium text-fg">{t.name}</span>
+                          <span className="text-2xs uppercase tracking-wider text-fg-subtle">{t.category}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {/* Dark Themes */}
-                <div>
-                  <div className="text-xs font-semibold uppercase tracking-wider text-fg-subtle mb-2.5 flex items-center justify-between">
-                    <span>Dark palettes</span>
-                    <span className="text-2xs font-normal text-fg-faint">5 styles</span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-                    {DARK_THEMES.map((t) => {
-                      const isSelected = activeTheme === t.id;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          title={t.description}
-                          onClick={() => (onSelectTheme || onSelectPalette)?.(t.id)}
-                          className={cn(
-                            'p-2 rounded-[6px] border text-left transition-colors flex flex-col gap-1.5 focus:outline-none focus:ring-1 focus:ring-accent',
-                            isSelected
-                              ? 'border-accent bg-accent/5 ring-1 ring-accent'
-                              : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
-                          )}
-                        >
-                          <div
-                            className="w-full h-7 rounded-[4px] border border-line-strong/30 flex items-center justify-between px-2"
-                            style={{ backgroundColor: t.canvas }}
-                          >
-                            <span
-                              className="w-2.5 h-2.5 rounded-[3px] shrink-0"
-                              style={{ backgroundColor: t.accent }}
-                            />
-                            {isSelected && <Check className="w-3.5 h-3.5 text-accent shrink-0" strokeWidth={2.5} />}
-                          </div>
-                          <span className="text-xs font-medium text-fg truncate w-full">{t.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                {/* Small Advanced Colours for Admins */}
+                <div className="pt-2 border-t border-line">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedColours((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-fg-subtle hover:text-fg transition-colors"
+                  >
+                    <ChevronDown className={cn('w-3.5 h-3.5 transition-transform', showAdvancedColours && 'rotate-180')} />
+                    <span>Advanced colours</span>
+                  </button>
+
+                  {showAdvancedColours && (
+                    <div className="mt-3 space-y-4">
+                      <div>
+                        <div className="text-2xs font-semibold uppercase tracking-wider text-fg-subtle mb-2">Other light palettes</div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {LIGHT_THEMES.filter((t) => t.id !== 'navy-light').map((t) => {
+                            const isSelected = activeTheme === t.id;
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                title={t.description}
+                                onClick={() => (onSelectTheme || onSelectPalette)?.(t.id)}
+                                className={cn(
+                                  'p-2 rounded-[6px] border text-left transition-colors flex flex-col gap-1.5 focus:outline-none focus:ring-1 focus:ring-accent',
+                                  isSelected ? 'border-accent bg-accent/5 ring-1 ring-accent' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
+                                )}
+                              >
+                                <div className="w-full h-6 rounded-[4px] border border-line-strong/30 flex items-center justify-between px-2" style={{ backgroundColor: t.canvas }}>
+                                  <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: t.accent }} />
+                                  {isSelected && <Check className="w-3 h-3 text-accent shrink-0" strokeWidth={2.5} />}
+                                </div>
+                                <span className="text-xs font-medium text-fg truncate w-full">{t.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-2xs font-semibold uppercase tracking-wider text-fg-subtle mb-2">Other dark palettes</div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {DARK_THEMES.filter((t) => t.id !== 'zinc-dark').map((t) => {
+                            const isSelected = activeTheme === t.id;
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                title={t.description}
+                                onClick={() => (onSelectTheme || onSelectPalette)?.(t.id)}
+                                className={cn(
+                                  'p-2 rounded-[6px] border text-left transition-colors flex flex-col gap-1.5 focus:outline-none focus:ring-1 focus:ring-accent',
+                                  isSelected ? 'border-accent bg-accent/5 ring-1 ring-accent' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
+                                )}
+                              >
+                                <div className="w-full h-6 rounded-[4px] border border-line-strong/30 flex items-center justify-between px-2" style={{ backgroundColor: t.canvas }}>
+                                  <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: t.accent }} />
+                                  {isSelected && <Check className="w-3 h-3 text-accent shrink-0" strokeWidth={2.5} />}
+                                </div>
+                                <span className="text-xs font-medium text-fg truncate w-full">{t.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </Card>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Search, Plus, Palette, Check, ChevronDown, Menu, LogOut, KeyRound, Download } from 'lucide-react';
+import { Search, Plus, Moon, Sun, Check, ChevronDown, Menu, LogOut, KeyRound, Download } from 'lucide-react';
 import { UserProfile } from '../types/crm';
 import { LIGHT_THEMES, DARK_THEMES } from '../types/themes';
 import { Avatar, Badge, Button, IconButton, Kbd, cn } from './ui';
@@ -132,106 +132,16 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
         <IconButton icon={Search} label="Search" onClick={onOpenCommandPalette} className="md:hidden" />
 
-        {/* Theme Picker Dropdown */}
-        <div className="relative">
-          <IconButton
-            icon={Palette}
-            label="Select workspace theme"
-            onClick={() => setIsThemeMenuOpen((v) => !v)}
-            className={cn(isThemeMenuOpen && 'bg-hover text-fg')}
-          />
-
-          {isThemeMenuOpen && (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => setIsThemeMenuOpen(false)} />
-              <div
-                className="absolute right-0 mt-1.5 w-64 max-h-[460px] overflow-y-auto bg-surface rounded-lg shadow-pop z-50 p-1.5 border border-line animate-pop-in divide-y divide-line"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="pb-1.5">
-                  <div className="px-2 py-1 text-2xs font-semibold text-fg-subtle uppercase tracking-wider">
-                    Light Themes (5)
-                  </div>
-                  <div className="space-y-0.5 mt-0.5">
-                    {LIGHT_THEMES.map((t) => {
-                      const isSelected = activeTheme === t.id;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            onSelectTheme?.(t.id);
-                            setIsThemeMenuOpen(false);
-                          }}
-                          className={cn(
-                            'w-full h-8 flex items-center justify-between px-2.5 rounded-md text-xs transition-colors',
-                            isSelected
-                              ? 'bg-subtle text-fg font-medium'
-                              : 'text-fg-muted hover:text-fg hover:bg-hover'
-                          )}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="w-2.5 h-2.5 rounded-[3px] border border-black/10 shrink-0"
-                              style={{ backgroundColor: t.accent }}
-                            />
-                            <span className="truncate">{t.name}</span>
-                          </div>
-                          {isSelected && <Check className="w-3.5 h-3.5 text-accent shrink-0 ml-1.5" strokeWidth={2.5} />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="pt-1.5">
-                  <div className="px-2 py-1 text-2xs font-semibold text-fg-subtle uppercase tracking-wider">
-                    Dark Themes (5)
-                  </div>
-                  <div className="space-y-0.5 mt-0.5">
-                    {DARK_THEMES.map((t) => {
-                      const isSelected = activeTheme === t.id;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            onSelectTheme?.(t.id);
-                            setIsThemeMenuOpen(false);
-                          }}
-                          className={cn(
-                            'w-full h-8 flex items-center justify-between px-2.5 rounded-md text-xs transition-colors',
-                            isSelected
-                              ? 'bg-subtle text-fg font-medium'
-                              : 'text-fg-muted hover:text-fg hover:bg-hover'
-                          )}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="w-2.5 h-2.5 rounded-[3px] border border-white/20 shrink-0"
-                              style={{ backgroundColor: t.accent }}
-                            />
-                            <span className="truncate">{t.name}</span>
-                          </div>
-                          {isSelected && <Check className="w-3.5 h-3.5 text-accent shrink-0 ml-1.5" strokeWidth={2.5} />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {onToggleColourAccents && (
-                  <div className="pt-1.5">
-                    <div className="flex items-center justify-between gap-3 px-2.5 h-9">
-                      <span className="text-xs font-medium text-fg">Colour accents</span>
-                      <Toggle label="Colour accents" checked={colourAccents} onChange={onToggleColourAccents} />
-                    </div>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+        {/* Light / Dark Theme Toggle (Firm Signature / Midnight Zinc) */}
+        <IconButton
+          icon={activeTheme.endsWith('-dark') ? Sun : Moon}
+          label={activeTheme.endsWith('-dark') ? 'Switch to Firm Signature (Light)' : 'Switch to Midnight Zinc (Dark)'}
+          onClick={() => {
+            const isDark = activeTheme.endsWith('-dark');
+            onSelectTheme?.(isDark ? 'navy-light' : 'zinc-dark');
+            if (!colourAccents) onToggleColourAccents?.(true);
+          }}
+        />
 
         <div className="relative">
           <button
