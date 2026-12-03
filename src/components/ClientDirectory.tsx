@@ -165,18 +165,21 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
               <th className="min-w-[240px]">Client</th>
               <th>Entity</th>
               <th>GSTIN / PAN</th>
+              {canViewFees && <th className="text-right">Outstanding</th>}
               <th className="text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
             {paginatedClients.length === 0 && (
               <tr>
-                <td colSpan={4} className="!h-auto">
+                <td colSpan={canViewFees ? 5 : 4} className="!h-auto">
                   <EmptyState title="No clients found" description="Try a different name, identifier or entity type." />
                 </td>
               </tr>
             )}
             {paginatedClients.map((client) => {
+              const matchedDebtor = canViewFees ? findDebtorForClient(debtors, client) : undefined;
+              const outstanding = matchedDebtor?.currentBalance ?? 0;
               return (
                 <tr key={client.id}>
                   <td className="py-2">
@@ -205,6 +208,17 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
                     <div className="ident text-fg">{client.gstin}</div>
                     <div className="ident text-fg-subtle">{client.pan}</div>
                   </td>
+                  {canViewFees && (
+                    <td className="num text-right whitespace-nowrap">
+                      {outstanding > 0 ? (
+                        <span className="font-medium text-danger">{formatINR(outstanding)}</span>
+                      ) : outstanding < 0 ? (
+                        <span className="font-medium text-success">−{formatINR(Math.abs(outstanding))}</span>
+                      ) : (
+                        <span className="text-fg-faint">—</span>
+                      )}
+                    </td>
+                  )}
                   <td className="text-right">
                     <div className="flex items-center justify-end gap-1">
                       {onEditClient && (

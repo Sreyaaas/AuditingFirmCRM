@@ -12,8 +12,9 @@ export interface NewClientModalProps {
   nextClientCode?: string;
   clientToEdit?: Client | null;
   initialClient?: Client | null;
+  initialDebtorBalance?: number;
   onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<void> | void;
-  onUpdateClient?: (updatedClient: Client) => Promise<void> | void;
+  onUpdateClient?: (updatedClient: Client, nextOutstanding?: number) => Promise<void> | void;
   onSaveClient?: (client: Client) => Promise<void> | void;
 }
 
@@ -25,6 +26,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
   nextClientCode = 'C-001',
   clientToEdit,
   initialClient,
+  initialDebtorBalance,
   onAddClient,
   onUpdateClient,
   onSaveClient,
@@ -51,7 +53,9 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
   const [isRecurringStatutory, setIsRecurringStatutory] = useState<boolean>(activeClient ? activeClient.isRecurringStatutory : false);
   const [oneDriveFolderUrl, setOneDriveFolderUrl] = useState<string>(activeClient ? activeClient.oneDriveFolderUrl : FIRM_ONEDRIVE_ROOT_URL);
   const [status, setStatus] = useState<'Active' | 'Archived' | 'On Hold'>(activeClient ? activeClient.status : 'Active');
-  const [initialOutstanding, setInitialOutstanding] = useState<string>('');
+  const [initialOutstanding, setInitialOutstanding] = useState<string>(
+    activeClient && initialDebtorBalance !== undefined ? String(initialDebtorBalance) : ''
+  );
   const [gstUsername, setGstUsername] = useState(activeClient?.gstUsername || '');
   const [gstPassword, setGstPassword] = useState(activeClient?.gstPassword || '');
   const [itUsername, setItUsername] = useState(activeClient?.itUsername || '');
@@ -88,6 +92,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
       setItUsername(activeClient.itUsername || '');
       setItPassword(activeClient.itPassword || '');
       setTracesPassword(activeClient.tracesPassword || '');
+      setInitialOutstanding(initialDebtorBalance !== undefined ? String(initialDebtorBalance) : '');
     } else if (isOpen) {
       setClientCode(nextClientCode);
       setName('');
@@ -151,8 +156,9 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
         tracesPassword: tracesPassword.trim() || undefined,
       };
 
+      const parsedOutstanding = initialOutstanding.trim() === '' ? undefined : Number(initialOutstanding) || 0;
       if (onUpdateClient) {
-        await onUpdateClient(updated);
+        await onUpdateClient(updated, parsedOutstanding);
       } else if (onSaveClient) {
         await onSaveClient(updated);
       }
@@ -302,18 +308,16 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
                 <option value="Archived">Archived</option>
               </Select>
             </Field>
-            {!isEditing && (
-              <Field label="Outstanding Amount (₹, Optional)" hint="Creates an opening balance in Debtors">
-                <Input
-                  type="number"
-                  min="0"
-                  placeholder="0"
-                  value={initialOutstanding}
-                  onChange={(e) => setInitialOutstanding(e.target.value)}
-                  className="num font-mono"
-                />
-              </Field>
-            )}
+            <Field label="Outstanding Amount (₹, Optional)" hint="Syncs opening/current balance in Debtors">
+              <Input
+                type="number"
+                min="0"
+                placeholder="0"
+                value={initialOutstanding}
+                onChange={(e) => setInitialOutstanding(e.target.value)}
+                className="num font-mono"
+              />
+            </Field>
           </div>
 
           <Field label="SharePoint / OneDrive Folder URL" hint="Cloud folder link for this client's documents">

@@ -15,10 +15,12 @@ import {
   CloudUpload,
   Check,
   Users,
+  UserPlus,
 } from 'lucide-react';
 // @ts-ignore
 import html2pdf from 'html2pdf.js';
-import { Client, DebtorRecord, OfficeBillingEntry } from '../types/crm';
+import { Client, DebtorRecord, OfficeBillingEntry, StaffMember } from '../types/crm';
+import { NewClientModal } from './NewClientModal';
 import { AppPreferences, DEFAULT_INVOICE_SERVICE_TEMPLATES, FirmProfileSettings, FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
 import { numberToWordsINR } from '../utils/numberToWords';
 import { sendToIndividual, sendToGroup, cleanWhatsAppPhone, dispatchAppToast, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
@@ -42,6 +44,9 @@ export interface InvoiceGeneratorModalProps {
   prefillBilling?: OfficeBillingEntry | null;
   clients?: Client[];
   debtors?: DebtorRecord[];
+  staffList?: StaffMember[];
+  entityTypes?: string[];
+  onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<void> | void;
   preferences?: AppPreferences;
   firmProfile?: FirmProfileSettings;
   onRecordBilling?: (billingData: {
@@ -95,6 +100,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   prefillBilling,
   clients = [],
   debtors = [],
+  staffList = [],
+  entityTypes = ['Private Limited', 'LLP', 'Partnership', 'Proprietorship', 'Individual'],
+  onAddClient,
   preferences,
   firmProfile,
   onRecordBilling,
@@ -137,6 +145,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   const [spotBankAccount, setSpotBankAccount] = useState<'Office BOB' | 'Office IDFC' | 'Shameer HDFC'>('Office BOB');
   const [spotPayRef, setSpotPayRef] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isAddClientOpen, setIsAddClientOpen] = useState<boolean>(false);
   const isInitializedRef = useRef(false);
 
   // Synchronize when initialClient / prefillBilling changes
@@ -1073,9 +1082,22 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
             </div>
 
             {/* Client Picker */}
-            {clients.length > 0 && (
+            {(clients.length > 0 || onAddClient) && (
               <div>
-                <label className="text-xs font-medium text-fg mb-1 block">Select Existing Client</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-fg">Select Existing Client</label>
+                  {onAddClient && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={UserPlus}
+                      onClick={() => setIsAddClientOpen(true)}
+                      className="h-6 text-2xs px-2 text-accent"
+                    >
+                      Add Client
+                    </Button>
+                  )}
+                </div>
                 <select
                   value={selectedClientId}
                   onChange={(e) => handleClientSelect(e.target.value)}
@@ -1746,6 +1768,33 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
           setRecipientPickerAction(null);
         }}
       />
+      {isAddClientOpen && onAddClient && (
+        <NewClientModal
+          isOpen={isAddClientOpen}
+          onClose={() => setIsAddClientOpen(false)}
+          staffList={staffList}
+          entityTypes={entityTypes}
+          nextClientCode={`C-${String(
+            clients.reduce((max, c) => {
+              const m = /^C-(\d+)$/i.exec((c.clientCode || '').trim());
+              return m ? Math.max(max, parseInt(m[1], 10)) : max;
+            }, 0) + 1
+          ).padStart(3, '0')}`}
+          onAddClient={async (newClient, initialOutstanding) => {
+            await onAddClient(newClient, initialOutstanding);
+            setSelectedClientId(newClient.id);
+            setClientName(newClient.tradeName || newClient.name);
+            setGstin(newClient.gstin || '');
+            setPhone(newClient.phone || '');
+            setCity(newClient.city || '');
+            if (initialOutstanding && initialOutstanding > 0) {
+              setDebtorBalance(initialOutstanding);
+              setIncludeOutstanding(true);
+            }
+            setIsAddClientOpen(false);
+          }}
+        />
+      )}
     </Modal>
   );
 };

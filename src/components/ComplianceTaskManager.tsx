@@ -178,11 +178,42 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
     return true;
   });
 
-  const totalPages = Math.ceil(filteredTasks.length / itemsPerPage) || 1;
-  const paginatedTasks = filteredTasks.slice(
+  const cleanFilingName = (filingType: string) =>
+    filingType.replace(/\s*\((sales|summary)\)/gi, '').trim();
+
+  const formatReturnDueBracket = (task: MonthlyTask) => {
+    if (task.status === 'Filed') {
+      const fDate = formatHumanReadableDate(task.lastUpdated?.slice(0, 10) || task.dueDate);
+      return fDate ? `(Filed ${fDate})` : '(Filed)';
+    }
+    if (task.daysRemaining < 0) return `(${Math.abs(task.daysRemaining)}d late)`;
+    if (task.daysRemaining === 0) return '(Today)';
+    return `(In ${task.daysRemaining}d)`;
+  };
+
+  const groupedRows = React.useMemo(() => {
+    const map = new Map<string, { key: string; primaryTask: MonthlyTask; tasks: MonthlyTask[] }>();
+    for (const task of filteredTasks) {
+      const key = (task.clientId || task.tradeName || task.clientName).trim().toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.tasks.push(task);
+      } else {
+        map.set(key, { key, primaryTask: task, tasks: [task] });
+      }
+    }
+    return Array.from(map.values()).map((g) => ({
+      ...g,
+      tasks: [...g.tasks].sort((a, b) => a.filingType.localeCompare(b.filingType)),
+    }));
+  }, [filteredTasks]);
+
+  const totalPages = Math.ceil(groupedRows.length / itemsPerPage) || 1;
+  const paginatedGroups = groupedRows.slice(
     (currentPage - 1) * itemsPerPage,
     currentPage * itemsPerPage
   );
+  const paginatedTasks = paginatedGroups.flatMap((g) => g.tasks);
 
   const getStaff = (id: string) => staffList.find((s) => s.id === id);
 
@@ -217,10 +248,14 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
     }
   };
 
-  const toggleSelectRow = (taskId: string) => {
-    setSelectedTaskIds((prev) =>
-      prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId]
-    );
+  const toggleSelectGroup = (groupTasks: MonthlyTask[]) => {
+    const ids = groupTasks.map((t) => t.id);
+    const allInGroupSelected = ids.every((id) => selectedTaskIds.includes(id));
+    if (allInGroupSelected) {
+      setSelectedTaskIds((prev) => prev.filter((id) => !ids.includes(id)));
+    } else {
+      setSelectedTaskIds((prev) => Array.from(new Set([...prev, ...ids])));
+    }
   };
 
   const handleBulkStatusUpdate = (status: FilingStatus) => {
@@ -264,8 +299,11 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
 
   const renderDueDateCell = (task: MonthlyTask) => {
     const formatted = formatHumanReadableDate(task.dueDate);
+    const filedFormatted = task.status === 'Filed' ? formatHumanReadableDate(task.lastUpdated?.slice(0, 10) || task.dueDate) : '';
     let rel: React.ReactNode = null;
-    if (task.status !== 'Filed') {
+    if (task.status === 'Filed') {
+      rel = <span className="text-success">Filed {filedFormatted}</span>;
+    } else {
       if (task.daysRemaining < 0) rel = <span className="text-danger">{Math.abs(task.daysRemaining)}d late</span>;
       else if (task.daysRemaining <= dueSoonDays) rel = <span className="text-warning">{task.daysRemaining === 0 ? 'Today' : `In ${task.daysRemaining}d`}</span>;
       else rel = <span className="text-fg-subtle">In {task.daysRemaining}d</span>;
@@ -462,10 +500,10 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
           <Pagination
             page={currentPage}
             totalPages={totalPages}
-            totalItems={filteredTasks.length}
+            totalItems={groupedRows.length}
             pageSize={itemsPerPage}
             onChange={setCurrentPage}
-            noun="tasks"
+            noun="clients"
           />
         }
       >
@@ -484,22 +522,24 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
             </tr>
           </thead>
           <tbody>
-            {paginatedTasks.length === 0 ? (
+            {paginatedGroups.length === 0 ? (
               <tr>
                 <td colSpan={7} className="!h-auto">
                   <EmptyState title="No tasks match these filters" description="Try another status, return type or search term." />
                 </td>
               </tr>
             ) : (
-              paginatedTasks.map((task) => {
+              paginatedGroups.map((group) => {
+                const task = group.primaryTask;
                 const staff = getStaff(task.assignedStaffId);
-                const isSelected = selectedTaskIds.includes(task.id);
-                const isFiled = task.status === 'Filed';
+                const isSelected = group.tasks.every((t) => selectedTaskIds.includes(t.id));
+                const isAllFiled = group.tasks.every((t) => t.status === 'Filed');
+                const hasMultiple = group.tasks.length > 1;
 
                 return (
-                  <tr key={task.id} className={cn('group', isSelected && '!bg-accent/[0.04]')}>
+                  <tr key={group.key} className={cn('group', isSelected && '!bg-accent/[0.04]')}>
                     <td className="!pr-0">
-                      <input type="checkbox" aria-label={`Select ${task.tradeName}`} checked={isSelected} onChange={() => toggleSelectRow(task.id)} className="h-3.5 w-3.5 cursor-pointer align-middle" />
+                      <input type="checkbox" aria-label={`Select ${task.tradeName}`} checked={isSelected} onChange={() => toggleSelectGroup(group.tasks)} className="h-3.5 w-3.5 cursor-pointer align-middle" />
                     </td>
                     <td className="py-2">
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -512,57 +552,117 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                         </div>
                       </div>
                     </td>
-                    <td className="text-fg whitespace-nowrap">{task.filingType}</td>
+                    <td className="py-2 text-fg whitespace-nowrap">
+                      <div className="space-y-1">
+                        {group.tasks.map((t) => {
+                          const isGst = t.filingType.toLowerCase().includes('gst') || t.filingType.toLowerCase().includes('gstr');
+                          const shortName = cleanFilingName(t.filingType);
+                          const bracket = formatReturnDueBracket(t);
+                          return (
+                            <div key={t.id} className="flex items-center gap-1.5 text-xs">
+                              {isGst && (
+                                <input
+                                  type="checkbox"
+                                  checked={t.status === 'Filed'}
+                                  onChange={() => {
+                                    if (t.status === 'Filed') {
+                                      onUpdateStatus(t.id, 'Docs Pending');
+                                    } else {
+                                      setArnFor(t);
+                                      setArnInput(t.arnNumber || '');
+                                    }
+                                  }}
+                                  aria-label={`Mark ${shortName} filed for ${t.tradeName}`}
+                                  className="h-3.5 w-3.5 cursor-pointer shrink-0"
+                                />
+                              )}
+                              <span className={cn('font-medium', t.status === 'Filed' && 'text-fg-subtle')}>{shortName}</span>
+                              <span
+                                className={cn(
+                                  'text-2xs num',
+                                  t.status === 'Filed'
+                                    ? 'text-success'
+                                    : t.daysRemaining < 0
+                                    ? 'text-danger'
+                                    : t.daysRemaining <= dueSoonDays
+                                    ? 'text-warning'
+                                    : 'text-fg-subtle'
+                                )}
+                              >
+                                {bracket}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </td>
                     <td>
                       <div className="flex items-center gap-2 whitespace-nowrap">
                         {staff && <Avatar initials={staff.initials} seed={staff.name} size="xs" />}
                         <span className={staff ? 'text-fg' : 'text-fg-faint'}>{staff?.name || 'Unassigned'}</span>
                       </div>
                     </td>
-                    <td className="py-2 whitespace-nowrap">{renderDueDateCell(task)}</td>
-                    <td>
+                    <td className="py-2 whitespace-nowrap">
+                      <div className="space-y-1.5">
+                        {group.tasks.map((t) => (
+                          <div key={t.id}>{renderDueDateCell(t)}</div>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="py-2">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <div className="relative">
-                          <button
-                            type="button"
-                            onClick={() => setOpenStatusMenuId(openStatusMenuId === task.id ? null : task.id)}
-                            className="inline-flex items-center gap-0.5 rounded-sm focus-visible:ring-2 focus-visible:ring-accent/40"
-                            title="Click to update status"
-                          >
-                            <Badge tone={statusBadgeTone[task.status]} dot>
-                              {task.status}
-                            </Badge>
-                            <ChevronDown className="w-3 h-3 text-fg-faint opacity-0 group-hover:opacity-100 transition-opacity" />
-                          </button>
-                          <Menu
-                            open={openStatusMenuId === task.id}
-                            onClose={() => setOpenStatusMenuId(null)}
-                            title="Set status"
-                            items={ALL_STATUSES.map((st) => ({ value: st, label: st, selected: task.status === st }))}
-                            onSelect={(v) => {
-                              if (v === 'Filed') {
-                                setArnFor(task);
-                                setArnInput(task.arnNumber || '');
-                              } else onUpdateStatus(task.id, v as FilingStatus);
-                            }}
-                          />
-                        </div>
+                        {group.tasks.map((t) => {
+                          const shortName = cleanFilingName(t.filingType);
+                          return (
+                            <div key={t.id} className="flex items-center gap-1">
+                              <div className="relative">
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenStatusMenuId(openStatusMenuId === t.id ? null : t.id)}
+                                  className={cn(
+                                    'inline-flex items-center gap-1 rounded-md focus-visible:ring-2 focus-visible:ring-accent/40',
+                                    hasMultiple && 'px-1.5 py-0.5 border border-line bg-subtle/50 hover:bg-hover'
+                                  )}
+                                  title={`Update ${shortName} status`}
+                                >
+                                  {hasMultiple && <span className="text-2xs font-semibold text-fg-subtle">{shortName}:</span>}
+                                  <Badge tone={statusBadgeTone[t.status]} dot>
+                                    {t.status}
+                                  </Badge>
+                                  <ChevronDown className="w-3 h-3 text-fg-faint opacity-0 group-hover:opacity-100 transition-opacity" />
+                                </button>
+                                <Menu
+                                  open={openStatusMenuId === t.id}
+                                  onClose={() => setOpenStatusMenuId(null)}
+                                  title={`Set ${shortName} status`}
+                                  items={ALL_STATUSES.map((st) => ({ value: st, label: st, selected: t.status === st }))}
+                                  onSelect={(v) => {
+                                    if (v === 'Filed') {
+                                      setArnFor(t);
+                                      setArnInput(t.arnNumber || '');
+                                    } else onUpdateStatus(t.id, v as FilingStatus);
+                                  }}
+                                />
+                              </div>
 
-                        {task.arnNumber && (
-                          <button
-                            type="button"
-                            onClick={(e) => handleCopyArn(task.arnNumber!, e)}
-                            className="group/arn inline-flex items-center gap-1 h-5 px-1.5 rounded-sm border border-line ident text-2xs text-fg-subtle hover:text-fg transition-colors"
-                            title={`Copy ARN ${task.arnNumber}`}
-                          >
-                            {task.arnNumber}
-                            {copiedArn === task.arnNumber ? (
-                              <Check className="w-3 h-3 text-success" />
-                            ) : (
-                              <Copy className="w-3 h-3 opacity-0 group-hover/arn:opacity-100 transition-opacity" />
-                            )}
-                          </button>
-                        )}
+                              {t.arnNumber && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleCopyArn(t.arnNumber!, e)}
+                                  className="group/arn inline-flex items-center gap-1 h-5 px-1.5 rounded-sm border border-line ident text-2xs text-fg-subtle hover:text-fg transition-colors"
+                                  title={`Copy ARN ${t.arnNumber}`}
+                                >
+                                  {t.arnNumber}
+                                  {copiedArn === t.arnNumber ? (
+                                    <Check className="w-3 h-3 text-success" />
+                                  ) : (
+                                    <Copy className="w-3 h-3 opacity-0 group-hover/arn:opacity-100 transition-opacity" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </td>
                     <td className="text-right">
@@ -574,7 +674,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                           onClick={() => onOpenWhatsApp(task)}
                           className="h-7 text-xs font-medium"
                         >
-                          {isFiled ? 'Receipt' : 'WhatsApp'}
+                          {isAllFiled ? 'Receipt' : 'WhatsApp'}
                         </Button>
                         <IconButton icon={ArrowUpRight} label="View client account" size="sm" onClick={() => onSelectClient(task.clientId)} />
                         {onDelete && <IconButton icon={Trash2} label="Delete task" size="sm" className="hover:text-danger" onClick={() => setConfirmDelete(task)} />}
