@@ -16,7 +16,7 @@ interface ClientDirectoryProps {
   onOpenWhatsAppForClient: (client: Client) => void;
   onGenerateInvoice?: (client: Client) => void;
   onEditClient?: (client: Client) => void;
-  onAddClient?: (newClient: Client) => Promise<void>;
+  onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<Client | void> | Client | void;
   /** Administrators only: hide or restore a client. */
   onArchive?: (clientId: string, archived: boolean) => void;
   /** Administrators only: permanently delete a client with its tasks and returns. */

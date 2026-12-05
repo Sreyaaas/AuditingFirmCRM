@@ -13,7 +13,7 @@ export interface NewClientModalProps {
   clientToEdit?: Client | null;
   initialClient?: Client | null;
   initialDebtorBalance?: number;
-  onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<void> | void;
+  onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<Client | void> | Client | void;
   onUpdateClient?: (updatedClient: Client, nextOutstanding?: number) => Promise<void> | void;
   onSaveClient?: (client: Client) => Promise<void> | void;
 }
@@ -113,13 +113,14 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
       setIsRecurringStatutory(false);
       setOneDriveFolderUrl(FIRM_ONEDRIVE_ROOT_URL);
       setStatus('Active');
+      setInitialOutstanding('');
       setGstUsername('');
       setGstPassword('');
       setItUsername('');
       setItPassword('');
       setTracesPassword('');
     }
-  }, [isOpen, clientToEdit, nextClientCode, entityTypes, staffList]);
+  }, [isOpen, clientToEdit, initialClient, initialDebtorBalance, nextClientCode, entityTypes, staffList]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -124,6 +124,52 @@ export const adjustBilling = (record: DebtorRecord, delta: number, key?: string)
 export const adjustPayment = (record: DebtorRecord, delta: number, key?: string): DebtorRecord =>
   applyPayment(record, delta, key);
 
+/**
+ * Updates a debtor record so its closing/current balance equals `targetBalance`
+ * while keeping multi-month history internally consistent under `recalcDebtor`.
+ */
+export const setDebtorBalance = (
+  record: DebtorRecord,
+  targetBalance: number,
+  fallbackMonth = currentMonthKey()
+): DebtorRecord => {
+  const sorted = [...record.months].sort((a, b) => a.month.localeCompare(b.month));
+  if (sorted.length === 0) {
+    return recalcDebtor({
+      ...record,
+      months: [{ month: fallbackMonth, opening: targetBalance, received: 0, billed: 0 }],
+    });
+  }
+  if (sorted.length === 1) {
+    const m = sorted[0];
+    return recalcDebtor({
+      ...record,
+      months: [{ ...m, opening: targetBalance + m.received - m.billed }],
+    });
+  }
+  const latestIdx = sorted.length - 1;
+  const latest = sorted[latestIdx];
+  const currentClosing = closingOf(latest);
+  const delta = targetBalance - currentClosing;
+  if (delta === 0) return recalcDebtor({ ...record, months: sorted });
+
+  let nextLatest = { ...latest };
+  if (delta > 0) {
+    nextLatest.billed = latest.billed + delta;
+  } else {
+    const drop = -delta;
+    if (latest.billed >= drop) {
+      nextLatest.billed = latest.billed - drop;
+    } else {
+      const rem = drop - latest.billed;
+      nextLatest.billed = 0;
+      nextLatest.received = latest.received + rem;
+    }
+  }
+  const nextMonths = sorted.map((m, i) => (i === latestIdx ? nextLatest : m));
+  return recalcDebtor({ ...record, months: nextMonths });
+};
+
 export const normalizeEntityName = (value?: string): string =>
   (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 

@@ -119,6 +119,7 @@ import {
   nextMonthKey,
   startMonth,
   recalcDebtor,
+  setDebtorBalance,
 } from './utils/debtors';
 import { autoAdvanceMasterDataToIST, getValuesForPeriod, isVisibleInPeriod, startNextMasterPeriod } from './utils/masterData';
 import type { DebtorWorkbookResult } from './utils/debtorWorkbook';
@@ -740,7 +741,7 @@ export function App() {
   };
 
   // ------------------------------------------------------- clients & tasks
-  const handleAddNewClient = async (newClient: Client, initialOutstanding = 0) => {
+  const handleAddNewClient = async (newClient: Client, initialOutstanding = 0): Promise<Client | void> => {
     setClients((prev) => [newClient, ...prev]);
     showToast(`${newClient.tradeName} added`);
     addActivityLog('Client added', `${newClient.name} (${newClient.clientCode})`, newClient.name, 'Client');
@@ -751,45 +752,47 @@ export function App() {
     }
 
     const realClientId = res.id || newClient.id;
-    if (initialOutstanding > 0) {
-      const month = currentMonthKey();
-      const debtor: DebtorRecord = recalcDebtor({
-        id: `deb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        sNo: debtors.length + 1,
-        clientId: realClientId,
-        clientName: newClient.tradeName,
-        entityType: newClient.entityType,
-        assignedStaff: staffList.find((s) => s.id === newClient.assignedStaffId)?.name || 'Ameen',
-        phone: newClient.phone,
-        months: [{ month, opening: initialOutstanding, received: 0, billed: 0 }],
-        currentBalance: initialOutstanding,
-        status: 'Pending',
-        agingBucket: '0-30 Days',
-      });
-      setDebtors((prev) => [debtor, ...prev]);
-      await saveDebtorToDb(debtor);
-    }
     const persistedClient = realClientId !== newClient.id ? { ...newClient, id: realClientId } : newClient;
     if (realClientId !== newClient.id) {
       setClients((prev) => prev.map((c) => (c.id === newClient.id ? persistedClient : c)));
     }
 
-    // Automatically add every active client to Debtors
-    if (persistedClient.status !== 'Archived' && !findDebtorForClient(debtors, persistedClient)) {
+    const existingDebtor = findDebtorForClient(debtors, persistedClient);
+    const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
+
+    if (existingDebtor) {
+      let nextDebtor: DebtorRecord = {
+        ...existingDebtor,
+        clientId: persistedClient.id,
+        clientName: (persistedClient.tradeName || persistedClient.name).trim(),
+        phone: persistedClient.phone || existingDebtor.phone,
+        entityType: persistedClient.entityType || existingDebtor.entityType,
+        assignedStaff: staffList.find((s) => s.id === persistedClient.assignedStaffId)?.name ?? existingDebtor.assignedStaff,
+      };
+      if (initialOutstanding > 0 && nextDebtor.currentBalance !== initialOutstanding) {
+        nextDebtor = setDebtorBalance(nextDebtor, initialOutstanding, targetMonth);
+      }
+      setDebtors((prev) => prev.map((d) => (d.id === nextDebtor.id ? nextDebtor : d)));
+      const dRes = await saveDebtorToDb(nextDebtor);
+      reportSave(dRes, 'Balance');
+    } else if (persistedClient.status !== 'Archived' || initialOutstanding > 0) {
       const excluded = readExcludedDebtorClients();
       excluded.delete(persistedClient.id);
       excluded.delete(newClient.id);
       writeExcludedDebtorClients(excluded);
 
-      const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
       const nextSNo = debtors.reduce((max, d) => Math.max(max, d.sNo || 0), 0) + 1;
-      const newDebtor = createDebtorFromClient(persistedClient, nextSNo, staffList, targetMonth, 0);
+      const newDebtor = createDebtorFromClient(persistedClient, nextSNo, staffList, targetMonth, initialOutstanding);
       setDebtors((prev) => [...prev, newDebtor]);
       const dRes = await saveDebtorToDb(newDebtor);
       if (dRes.id && dRes.id !== newDebtor.id) {
-        setDebtors((prev) => prev.map((d) => (d.id === newDebtor.id ? { ...d, id: dRes.id! } : d)));
+        const assignedDebId = dRes.id;
+        setDebtors((prev) => prev.map((d) => (d.id === newDebtor.id ? { ...d, id: assignedDebId } : d)));
       }
+      reportSave(dRes, 'Balance');
     }
+
+    return persistedClient;
   };
 
   const handleUpdateClient = async (updatedClient: Client, nextOutstanding?: number) => {
@@ -801,51 +804,38 @@ export function App() {
     if (!res.success || res.error) showToast(`Client updates not saved: ${res.error}`, true);
 
     const matchedDebtor = findDebtorForClient(debtors, updatedClient);
-    if (nextOutstanding !== undefined) {
-      const month = currentMonthKey();
-      if (matchedDebtor) {
-        if (matchedDebtor.currentBalance !== nextOutstanding) {
-          const updatedMonths =
-            matchedDebtor.months.length > 0
-              ? matchedDebtor.months.map((m, i) =>
-                  i === matchedDebtor.months.length - 1
-                    ? { ...m, opening: nextOutstanding + m.received - m.billed }
-                    : m
-                )
-              : [{ month, opening: nextOutstanding, received: 0, billed: 0 }];
-          const nextDebtor = recalcDebtor({ ...matchedDebtor, months: updatedMonths });
-          setDebtors((prev) => prev.map((d) => (d.id === nextDebtor.id ? nextDebtor : d)));
-          await saveDebtorToDb(nextDebtor);
-        }
-      } else if (nextOutstanding > 0) {
-        const newDebtor: DebtorRecord = recalcDebtor({
-          id: `deb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          sNo: debtors.length + 1,
-          clientId: updatedClient.id,
-          clientName: updatedClient.tradeName,
-          entityType: updatedClient.entityType,
-          assignedStaff: staffList.find((s) => s.id === updatedClient.assignedStaffId)?.name || 'Ameen',
-          phone: updatedClient.phone,
-          months: [{ month, opening: nextOutstanding, received: 0, billed: 0 }],
-          currentBalance: nextOutstanding,
-          status: 'Pending',
-          agingBucket: '0-30 Days',
-        });
-        setDebtors((prev) => [newDebtor, ...prev]);
-        await saveDebtorToDb(newDebtor);
-      }
-    }
+    const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
+    const staffName = staffList.find((s) => s.id === updatedClient.assignedStaffId)?.name ?? matchedDebtor?.assignedStaff ?? '';
+
     if (matchedDebtor) {
-      const staffName = staffList.find((s) => s.id === updatedClient.assignedStaffId)?.name ?? matchedDebtor.assignedStaff;
-      const syncedDebtor: DebtorRecord = {
+      let syncedDebtor: DebtorRecord = {
         ...matchedDebtor,
         clientId: updatedClient.id,
+        clientName: (updatedClient.tradeName || updatedClient.name).trim(),
         phone: updatedClient.phone || matchedDebtor.phone,
         entityType: updatedClient.entityType || matchedDebtor.entityType,
         assignedStaff: staffName,
       };
+      if (nextOutstanding !== undefined && syncedDebtor.currentBalance !== nextOutstanding) {
+        syncedDebtor = setDebtorBalance(syncedDebtor, nextOutstanding, targetMonth);
+      }
       setDebtors((prev) => prev.map((d) => (d.id === matchedDebtor.id ? syncedDebtor : d)));
-      saveDebtorToDb(syncedDebtor).catch(() => {});
+      const dRes = await saveDebtorToDb(syncedDebtor);
+      if (dRes.id && dRes.id !== syncedDebtor.id) {
+        const assignedDebId = dRes.id;
+        setDebtors((prev) => prev.map((d) => (d.id === syncedDebtor.id ? { ...d, id: assignedDebId } : d)));
+      }
+      reportSave(dRes, 'Balance');
+    } else if (nextOutstanding !== undefined && nextOutstanding > 0) {
+      const nextSNo = debtors.reduce((max, d) => Math.max(max, d.sNo || 0), 0) + 1;
+      const newDebtor = createDebtorFromClient(updatedClient, nextSNo, staffList, targetMonth, nextOutstanding);
+      setDebtors((prev) => [...prev, newDebtor]);
+      const dRes = await saveDebtorToDb(newDebtor);
+      if (dRes.id && dRes.id !== newDebtor.id) {
+        const assignedDebId = dRes.id;
+        setDebtors((prev) => prev.map((d) => (d.id === newDebtor.id ? { ...d, id: assignedDebId } : d)));
+      }
+      reportSave(dRes, 'Balance');
     }
   };
 
@@ -1224,7 +1214,17 @@ export function App() {
     }
 
     setBillings((prev) => [...created, ...prev]);
-    await Promise.all(created.map((b) => saveBillingToDb(b)));
+    const saveResults = await Promise.all(created.map(async (b) => ({ tempId: b.id, res: await saveBillingToDb(b) })));
+    const idMap = new Map(
+      saveResults
+        .filter((x) => x.res.id && x.res.id !== x.tempId)
+        .map((x) => [x.tempId, x.res.id!])
+    );
+    if (idMap.size > 0) {
+      setBillings((prev) => prev.map((b) => (b.id && idMap.has(b.id) ? { ...b, id: idMap.get(b.id)! } : b)));
+    }
+    const firstErr = saveResults.find((x) => x.res.error)?.res;
+    if (firstErr) reportSave(firstErr, 'Bulk invoices');
     const nextPrefs = { ...preferences, nextInvoiceNumber: nextNum };
     setPreferences(nextPrefs);
     savePreferences(nextPrefs);
@@ -1385,7 +1385,7 @@ export function App() {
 
     const ledgerPeriod = period || collectMonths([targetDebtor]).pop() || currentMonthKey();
     let updatedDebtor = targetDebtor;
-    if (existing) {
+    if (existing && existing.billingStatus !== 'Pending') {
       const billedDelta = totalAmount - invoiceTotalOf(existing);
       const paidDelta = billingData.spotPayment ? spotPaid - invoicePaidOf(existing) : 0;
       if (billedDelta !== 0) {
@@ -1986,16 +1986,20 @@ export function App() {
                 debtors={debtors}
                 canEdit={Boolean(currentUser)}
                 onImportToClients={isAdmin ? async (items) => {
-                  const month = currentMonthKey();
+                  const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
                   let nextCodeNum = clients.reduce((max, c) => {
                     const m = /^C-(\d+)$/i.exec((c.clientCode || '').trim());
                     return m ? Math.max(max, parseInt(m[1], 10)) : max;
                   }, 0);
-                  const createdClients: Client[] = [];
+                  let nextSNo = debtors.reduce((max, d) => Math.max(max, d.sNo || 0), 0);
+                  const workingDebtors = [...debtors];
+                  let importedCount = 0;
+
                   for (const { record, outstandingAmount } of items) {
                     nextCodeNum += 1;
+                    const tempId = `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
                     const newClient: Client = {
-                      id: `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      id: tempId,
                       clientCode: `C-${String(nextCodeNum).padStart(3, '0')}`,
                       name: record.clientName,
                       tradeName: record.clientName,
@@ -2017,28 +2021,47 @@ export function App() {
                       itUsername: record.category !== 'monthly-gst' ? record.username : undefined,
                       itPassword: record.category !== 'monthly-gst' ? record.password : undefined,
                     };
-                    createdClients.push(newClient);
                     setClients((prev) => [newClient, ...prev]);
-                    await saveClientToDb(newClient);
-                    if (outstandingAmount > 0) {
-                      const debtor: DebtorRecord = recalcDebtor({
-                        id: `deb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        sNo: debtors.length + 1,
-                        clientId: newClient.id,
-                        clientName: newClient.tradeName,
-                        entityType: newClient.entityType,
-                        assignedStaff: staffList[0]?.name || 'Ameen',
-                        phone: newClient.phone,
-                        months: [{ month, opening: outstandingAmount, received: 0, billed: 0 }],
-                        currentBalance: outstandingAmount,
-                        status: 'Pending',
-                        agingBucket: '0-30 Days',
-                      });
-                      setDebtors((prev) => [debtor, ...prev]);
-                      await saveDebtorToDb(debtor);
+                    const cRes = await saveClientToDb(newClient);
+                    if (!cRes.success || cRes.error) {
+                      showToast(`Could not import ${newClient.tradeName}: ${cRes.error}`, true);
+                      continue;
+                    }
+                    const persistedClient = cRes.id && cRes.id !== tempId ? { ...newClient, id: cRes.id } : newClient;
+                    if (persistedClient.id !== tempId) {
+                      setClients((prev) => prev.map((c) => (c.id === tempId ? persistedClient : c)));
+                    }
+                    importedCount += 1;
+
+                    const existingDebtor = findDebtorForClient(workingDebtors, persistedClient);
+                    if (existingDebtor) {
+                      let nextDebtor: DebtorRecord = {
+                        ...existingDebtor,
+                        clientId: persistedClient.id,
+                      };
+                      if (outstandingAmount > 0 && nextDebtor.currentBalance !== outstandingAmount) {
+                        nextDebtor = setDebtorBalance(nextDebtor, outstandingAmount, targetMonth);
+                      }
+                      const idx = workingDebtors.findIndex((d) => d.id === existingDebtor.id);
+                      if (idx >= 0) workingDebtors[idx] = nextDebtor;
+                      setDebtors((prev) => prev.map((d) => (d.id === nextDebtor.id ? nextDebtor : d)));
+                      const dRes = await saveDebtorToDb(nextDebtor);
+                      reportSave(dRes, 'Balance');
+                    } else {
+                      nextSNo += 1;
+                      const debtor = createDebtorFromClient(persistedClient, nextSNo, staffList, targetMonth, outstandingAmount);
+                      workingDebtors.push(debtor);
+                      setDebtors((prev) => [...prev, debtor]);
+                      const dRes = await saveDebtorToDb(debtor);
+                      if (dRes.id && dRes.id !== debtor.id) {
+                        const assignedDebId = dRes.id;
+                        debtor.id = assignedDebId;
+                        setDebtors((prev) => prev.map((d) => (d.id === debtor.id || d.clientId === persistedClient.id ? { ...d, id: assignedDebId } : d)));
+                      }
+                      reportSave(dRes, 'Balance');
                     }
                   }
-                  showToast(`Imported ${createdClients.length} client(s) to Clients`);
+                  showToast(`Imported ${importedCount} client(s) to Clients`);
                 } : undefined}
                 onSaveRecord={async (rec) => {
                   setMasterData((prev) => {

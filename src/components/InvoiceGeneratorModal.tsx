@@ -46,7 +46,7 @@ export interface InvoiceGeneratorModalProps {
   debtors?: DebtorRecord[];
   staffList?: StaffMember[];
   entityTypes?: string[];
-  onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<void> | void;
+  onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<Client | void> | Client | void;
   preferences?: AppPreferences;
   firmProfile?: FirmProfileSettings;
   onRecordBilling?: (billingData: {
@@ -1781,12 +1781,13 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
             }, 0) + 1
           ).padStart(3, '0')}`}
           onAddClient={async (newClient, initialOutstanding) => {
-            await onAddClient(newClient, initialOutstanding);
-            setSelectedClientId(newClient.id);
-            setClientName(newClient.tradeName || newClient.name);
-            setGstin(newClient.gstin || '');
-            setPhone(newClient.phone || '');
-            setCity(newClient.city || '');
+            const saved = await onAddClient(newClient, initialOutstanding);
+            const finalClient = saved || newClient;
+            setSelectedClientId(finalClient.id);
+            setClientName(finalClient.tradeName || finalClient.name);
+            setGstin(finalClient.gstin || '');
+            setPhone(finalClient.phone || '');
+            setCity(finalClient.city || '');
             if (initialOutstanding && initialOutstanding > 0) {
               setDebtorBalance(initialOutstanding);
               setIncludeOutstanding(true);
