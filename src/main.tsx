@@ -4,6 +4,8 @@ import App from './App';
 import './index.css';
 import { registerSW } from 'virtual:pwa-register';
 
+declare const __APP_BUILD_ID__: string;
+
 declare global {
   interface Window {
     __crmUpdateReady?: boolean;
@@ -13,29 +15,54 @@ declare global {
 
 let swReg: ServiceWorkerRegistration | undefined;
 
+const notifyUpdateAvailable = () => {
+  if (window.__crmUpdateReady) return;
+  window.__crmUpdateReady = true;
+  window.dispatchEvent(new CustomEvent('crm-sw-update'));
+};
+
+const checkServerVersion = async () => {
+  try {
+    const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = (await res.json()) as { build?: string };
+    if (data?.build && typeof __APP_BUILD_ID__ === 'string' && data.build !== __APP_BUILD_ID__) {
+      notifyUpdateAvailable();
+    }
+  } catch {
+    /* offline or local dev without version.json */
+  }
+};
+
 const updateSW = registerSW({
   immediate: true,
   onNeedRefresh() {
-    window.__crmUpdateReady = true;
-    window.dispatchEvent(new CustomEvent('crm-sw-update'));
+    notifyUpdateAvailable();
   },
   onRegisteredSW(_swUrl, r) {
     swReg = r;
     if (r) {
-      // Check for deployed updates every 60s and whenever the tab regains focus
       window.setInterval(() => {
-        r.update().catch(() => {});
-      }, 60_000);
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          r.update().catch(() => {});
-        }
-      });
+        if (document.visibilityState === 'visible') r.update().catch(() => {});
+      }, 180_000);
     }
   },
   onOfflineReady() {
     console.info('[PWA] Shameer & Associates CRM is cached and ready offline.');
   },
+});
+
+window.setTimeout(() => {
+  if (document.visibilityState === 'visible') checkServerVersion();
+}, 4000);
+window.setInterval(() => {
+  if (document.visibilityState === 'visible') checkServerVersion();
+}, 180_000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    swReg?.update().catch(() => {});
+    checkServerVersion();
+  }
 });
 
 window.__applyCrmUpdate = async () => {

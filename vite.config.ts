@@ -1,11 +1,27 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const BUILD_ID = String(Date.now());
 
 // https://vite.dev/config/
 export default defineConfig({
+  define: {
+    __APP_BUILD_ID__: JSON.stringify(BUILD_ID),
+  },
   plugins: [
     react(),
+    {
+      name: 'emit-version-json',
+      closeBundle() {
+        const outDir = path.resolve(process.cwd(), 'dist');
+        if (fs.existsSync(outDir)) {
+          fs.writeFileSync(path.join(outDir, 'version.json'), JSON.stringify({ build: BUILD_ID }));
+        }
+      },
+    },
     VitePWA({
       registerType: 'prompt',
       injectRegister: 'auto',
@@ -90,6 +106,8 @@ export default defineConfig({
         cleanupOutdatedCaches: true,
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        globIgnores: ['**/version.json'],
+        navigateFallbackDenylist: [/^\/version\.json/],
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
