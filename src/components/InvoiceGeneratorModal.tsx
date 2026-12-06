@@ -191,7 +191,8 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
               id: li.id || `srv-${Date.now()}-${idx}`,
               description: li.description || '',
               amount: Number(li.amount) || 0,
-              sacCode: li.sacCode || '998231',
+              sacCode: li.sacCode ?? '',
+              month: (li as any).month || '',
               itemType: 'service',
             }))
           );

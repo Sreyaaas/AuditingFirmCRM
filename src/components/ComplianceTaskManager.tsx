@@ -181,9 +181,14 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   const cleanFilingName = (filingType: string) =>
     filingType.replace(/\s*\((sales|summary)\)/gi, '').trim();
 
+  const resolvedFiledIso = (task: MonthlyTask) =>
+    task.lastUpdated && /^\d{4}-\d{2}-\d{2}/.test(task.lastUpdated)
+      ? task.lastUpdated.slice(0, 10)
+      : task.dueDate;
+
   const formatReturnDueBracket = (task: MonthlyTask) => {
     if (task.status === 'Filed') {
-      const fDate = formatHumanReadableDate(task.lastUpdated?.slice(0, 10) || task.dueDate);
+      const fDate = formatHumanReadableDate(resolvedFiledIso(task));
       return fDate ? `(Filed ${fDate})` : '(Filed)';
     }
     if (task.daysRemaining < 0) return `(${Math.abs(task.daysRemaining)}d late)`;
@@ -299,7 +304,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
 
   const renderDueDateCell = (task: MonthlyTask) => {
     const formatted = formatHumanReadableDate(task.dueDate);
-    const filedFormatted = task.status === 'Filed' ? formatHumanReadableDate(task.lastUpdated?.slice(0, 10) || task.dueDate) : '';
+    const filedFormatted = task.status === 'Filed' ? formatHumanReadableDate(resolvedFiledIso(task)) : '';
     let rel: React.ReactNode = null;
     if (task.status === 'Filed') {
       rel = <span className="text-success">Filed {filedFormatted}</span>;

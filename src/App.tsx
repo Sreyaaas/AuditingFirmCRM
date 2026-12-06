@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Check, ShieldAlert, AlertCircle } from 'lucide-react';
+import { Check, RefreshCw, ShieldAlert, AlertCircle } from 'lucide-react';
 
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -646,7 +646,7 @@ export function App() {
     const task = monthlyTasks.find((t) => t.id === taskId);
     if (!task) return;
     const arnNumber = newStatus === 'Filed' ? arn?.trim() || task.arnNumber || '' : task.arnNumber || '';
-    setMonthlyTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: newStatus, arnNumber, lastUpdated: 'Just now' } : t)));
+    setMonthlyTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: newStatus, arnNumber, lastUpdated: new Date().toISOString() } : t)));
     showToast(`${task.tradeName}: ${newStatus}`);
     addActivityLog(`Status set to ${newStatus}`, `${task.filingType} for ${task.period}${arnNumber && newStatus === 'Filed' ? ` · ARN ${arnNumber}` : ''}`, task.clientName, 'Filing');
     reportSave(await updateTaskStatusInDb(taskId, newStatus, arnNumber), 'Status change');
@@ -808,10 +808,14 @@ export function App() {
     const staffName = staffList.find((s) => s.id === updatedClient.assignedStaffId)?.name ?? matchedDebtor?.assignedStaff ?? '';
 
     if (matchedDebtor) {
+      const candidateName = (updatedClient.tradeName || updatedClient.name).trim();
+      const nameCollision = debtors.some(
+        (d) => d.id !== matchedDebtor.id && d.clientName.trim().toLowerCase() === candidateName.toLowerCase()
+      );
       let syncedDebtor: DebtorRecord = {
         ...matchedDebtor,
         clientId: updatedClient.id,
-        clientName: (updatedClient.tradeName || updatedClient.name).trim(),
+        clientName: nameCollision ? matchedDebtor.clientName : candidateName,
         phone: updatedClient.phone || matchedDebtor.phone,
         entityType: updatedClient.entityType || matchedDebtor.entityType,
         assignedStaff: staffName,
@@ -874,6 +878,8 @@ export function App() {
     const res = await deleteClientFromDb(id);
     if (res.error) return showToast(res.error, true);
     setClients((prev) => prev.filter((c) => c.id !== id));
+    setSelectedClient((prev) => (prev?.id === id ? null : prev));
+    setEditingClient((prev) => (prev?.id === id ? null : prev));
     setMonthlyTasks((prev) => prev.filter((t) => t.clientId !== id));
     setItrFilings((prev) => prev.filter((i) => i.clientId !== id));
     showToast(`${client.tradeName} deleted`);
@@ -1462,7 +1468,7 @@ export function App() {
     showToast('Invoice deleted');
     addActivityLog('Invoice deleted', `Invoice ${target?.invoiceNumber || idOrInvoiceNo} removed`, target?.clientName, 'Payment');
 
-    if (target) {
+    if (target && target.billingStatus !== 'Pending') {
       const matchedDebtor = findDebtorForBilling(debtors, clients, {
         debtorId: target.debtorId,
         clientId: target.clientId,
@@ -1551,6 +1557,37 @@ export function App() {
     );
   }
 
+  const [isUpdateReady, setIsUpdateReady] = useState<boolean>(() => Boolean(window.__crmUpdateReady));
+  const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
+
+  useEffect(() => {
+    const onSwUpdate = () => setIsUpdateReady(true);
+    window.addEventListener('crm-sw-update', onSwUpdate);
+    return () => window.removeEventListener('crm-sw-update', onSwUpdate);
+  }, []);
+
+  const handleApplyUpdate = async () => {
+    setIsApplyingUpdate(true);
+    if (window.__applyCrmUpdate) {
+      await window.__applyCrmUpdate();
+    } else {
+      window.location.reload();
+    }
+  };
+
+  // Show a non-blocking banner at the top whenever a new version is available
+  const updateBanner = isUpdateReady ? (
+    <div
+      role="status"
+      className="fixed top-3 left-1/2 -translate-x-1/2 z-[70] bg-surface border border-line-strong shadow-dialog rounded-lg pl-3.5 pr-2 py-1.5 flex items-center gap-3 text-sm animate-pop-in"
+    >
+      <RefreshCw className={`w-3.5 h-3.5 text-accent shrink-0 ${isApplyingUpdate ? 'animate-spin' : ''}`} strokeWidth={2} />
+      <span className="font-medium text-fg whitespace-nowrap">New version available</span>
+      <Button size="sm" variant="primary" onClick={handleApplyUpdate} disabled={isApplyingUpdate}>
+        {isApplyingUpdate ? 'Updating…' : 'Update Now'}
+      </Button>
+    </div>
+  ) : null;
   const activeStaffFilter = selectedStaffId ? staffList.find((s) => s.id === selectedStaffId) : null;
   const gstOverdueCount = gstCompliance.filter((i) => i.priorityLevel === 'overdue').length;
 
@@ -1562,6 +1599,7 @@ export function App() {
 
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-canvas text-fg">
+      {updateBanner}
       {toast && (
         <div
           role="status"
@@ -2105,6 +2143,7 @@ export function App() {
                   billings={billings}
                   clients={clients}
                   debtors={debtors}
+                  firmProfile={firmProfile}
                   monthlyTasks={monthlyWorkTasks}
                   quarterlyTasks={quarterlyTasks}
                   itrFilings={combinedAnnualFilings}
