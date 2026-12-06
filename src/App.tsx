@@ -1582,7 +1582,7 @@ export function App() {
     >
       <RefreshCw className={`w-3.5 h-3.5 text-accent shrink-0 ${isApplyingUpdate ? 'animate-spin' : ''}`} strokeWidth={2} />
       <span className="font-medium text-fg whitespace-nowrap">New version available</span>
-      <Button size="sm" variant="primary" onClick={handleApplyUpdate} disabled={isApplyingUpdate}>
+      <Button size="sm" variant="primary" onClick={handleApplyUpdate} disabled={isApplyingUpdate} title="Clear cache and reload into the latest version">
         {isApplyingUpdate ? 'Updating…' : 'Update Now'}
       </Button>
     </div>
