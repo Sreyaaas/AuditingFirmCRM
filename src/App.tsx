@@ -175,6 +175,14 @@ const writeExcludedDebtorClients = (set: Set<string>) => {
 export function App() {
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [selectedStaffId, setSelectedStaffId] = useState<string | null>(null);
+  const [isUpdateReady, setIsUpdateReady] = useState<boolean>(() => Boolean(window.__crmUpdateReady));
+  const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
+
+  useEffect(() => {
+    const onSwUpdate = () => setIsUpdateReady(true);
+    window.addEventListener('crm-sw-update', onSwUpdate);
+    return () => window.removeEventListener('crm-sw-update', onSwUpdate);
+  }, []);
 
   // ---------------------------------------------------------------- theme
   const [activeTheme, setActiveTheme] = useState<string>(() => localStorage.getItem('crm-active-theme') || 'navy-light');
@@ -1556,15 +1564,6 @@ export function App() {
       />
     );
   }
-
-  const [isUpdateReady, setIsUpdateReady] = useState<boolean>(() => Boolean(window.__crmUpdateReady));
-  const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
-
-  useEffect(() => {
-    const onSwUpdate = () => setIsUpdateReady(true);
-    window.addEventListener('crm-sw-update', onSwUpdate);
-    return () => window.removeEventListener('crm-sw-update', onSwUpdate);
-  }, []);
 
   const handleApplyUpdate = async () => {
     setIsApplyingUpdate(true);
