@@ -36,7 +36,7 @@ export interface ActivityLog {
 export type FilingStatus = 'Docs Pending' | 'In Progress' | 'Draft Ready' | 'Filed' | 'Overdue' | 'Under Review' | 'Completed';
 export type TaskCategory = 'monthly' | 'quarterly' | 'annual' | 'weekly' | 'other';
 export type ITRStatus = 'Docs Pending' | '26AS Reconciled' | 'Draft Computation' | 'Client Confirmed' | 'Filed & e-Verified';
-export type EntityType = 'Private Limited' | 'LLP' | 'Partnership' | 'Proprietorship' | 'Individual';
+export type EntityType = 'Private Limited' | 'LLP' | 'Partnership' | 'Proprietorship' | 'Individual' | 'Trust' | 'Societies';
 export type DebtAgingBucket = '0-30 Days' | '31-60 Days' | '61-90 Days' | '90+ Days';
 export type DebtStatus = 'Pending' | 'Partially Paid' | 'Overdue' | 'Cleared' | 'Advance';
 

@@ -29,7 +29,7 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
   canViewFees = true,
   staffList,
   isAdmin = false,
-  entityTypes = ['Private Limited', 'LLP', 'Partnership', 'Proprietorship', 'Individual'],
+  entityTypes = ['Private Limited', 'LLP', 'Partnership', 'Proprietorship', 'Individual', 'Trust', 'Societies'],
   onSelectClient,
   onOpenWhatsAppForClient,
   onGenerateInvoice,

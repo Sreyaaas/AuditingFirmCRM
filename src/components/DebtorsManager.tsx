@@ -1373,6 +1373,8 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
                 <option value="LLP">LLP</option>
                 <option value="Proprietorship">Proprietorship</option>
                 <option value="Individual">Individual</option>
+                <option value="Trust">Trust</option>
+                <option value="Societies">Societies</option>
               </Select>
             </Field>
           </div>

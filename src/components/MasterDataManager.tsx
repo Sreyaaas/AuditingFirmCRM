@@ -80,6 +80,8 @@ const CONSTITUTION_OPTIONS = [
   'Private Limited',
   'Individual',
   'LLP',
+  'Trust',
+  'Societies',
 ];
 
 const InlineAmountCell: React.FC<{

@@ -102,7 +102,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   clients = [],
   debtors = [],
   staffList = [],
-  entityTypes = ['Private Limited', 'LLP', 'Partnership', 'Proprietorship', 'Individual'],
+  entityTypes = ['Private Limited', 'LLP', 'Partnership', 'Proprietorship', 'Individual', 'Trust', 'Societies'],
   onAddClient,
   preferences,
   firmProfile,

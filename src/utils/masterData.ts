@@ -226,5 +226,7 @@ export const normalizeConstitution = (raw: string): string => {
   if (low.includes('private') || low.includes('pvt')) return 'Private Limited';
   if (low === 'llp') return 'LLP';
   if (low.startsWith('indiv')) return 'Individual';
+  if (low.includes('trust')) return 'Trust';
+  if (low.includes('societ')) return 'Societies';
   return v;
 };

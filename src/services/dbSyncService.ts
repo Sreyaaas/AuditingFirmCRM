@@ -112,7 +112,9 @@ export const DEFAULT_PRACTICE_CONFIGS: Record<string, string[]> = {
     'LLP',
     'Partnership',
     'Proprietorship',
-    'Individual'
+    'Individual',
+    'Trust',
+    'Societies'
   ],
   service_types: [
     'GST Filing',

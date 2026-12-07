@@ -211,7 +211,7 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
   const categories = [
     { key: 'filing_types', label: 'Filing types', description: 'Monthly work — GSTR-1, GSTR-3B, TDS, PF & ESI, audit.' },
     { key: 'return_types', label: 'GST returns', description: 'Return codes tracked on the Deadlines page.' },
-    { key: 'entity_types', label: 'Entity types', description: 'Client constitution — Private Limited, LLP, Partnership, Proprietorship, Individual.' },
+    { key: 'entity_types', label: 'Entity types', description: 'Client constitution — Private Limited, LLP, Partnership, Proprietorship, Individual, Trust, Societies.' },
     { key: 'service_types', label: 'Services', description: 'Services offered when billing a client.' },
   ];
   const currentOptions = configs[activeCategory] || [];
