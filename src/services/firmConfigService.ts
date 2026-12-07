@@ -51,6 +51,14 @@ export const DEFAULT_INVOICE_SERVICE_TEMPLATES: InvoiceServiceTemplate[] = [
   { id: 'tpl-roc', label: 'ROC Compliance', description: 'Professional fees for ROC Annual Filing', sacCode: '998239', defaultAmount: 5000 },
 ];
 
+export const DEFAULT_INVOICE_EXPENSE_TEMPLATES: InvoiceServiceTemplate[] = [
+  { id: 'exp-tpl-late', label: 'GST Late Fee', description: 'GST Return Late Fee Reimbursement', defaultAmount: 0 },
+  { id: 'exp-tpl-challan', label: 'Tax / Challan Payment', description: 'Statutory Tax / Challan Payment Reimbursement', defaultAmount: 0 },
+  { id: 'exp-tpl-roc', label: 'ROC Filing Fee', description: 'MCA / ROC Government Filing Fee', defaultAmount: 0 },
+  { id: 'exp-tpl-stamp', label: 'Stamp Duty / Notarial', description: 'Stamp Paper & Notarial Charges', defaultAmount: 0 },
+  { id: 'exp-tpl-courier', label: 'Courier & Documentation', description: 'Courier, Printing & Documentation Charges', defaultAmount: 0 },
+];
+
 /** Admin-configurable behaviour of the CRM. */
 export interface AppPreferences {
   /** Financial year label shown across the app, e.g. "2026-27". */
@@ -75,6 +83,8 @@ export interface AppPreferences {
   tdsDueDay?: number;
   /** Editable templates for Invoice Professional Services dropdown. */
   invoiceServiceTemplates?: InvoiceServiceTemplate[];
+  /** Editable templates for Invoice Reimbursements & OOP dropdown. */
+  invoiceExpenseTemplates?: InvoiceServiceTemplate[];
 }
 
 const STORAGE_KEY_WHATSAPP = 'sa_crm_whatsapp_templates';
@@ -126,6 +136,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   gstr3bDueDay: 20,
   tdsDueDay: 7,
   invoiceServiceTemplates: DEFAULT_INVOICE_SERVICE_TEMPLATES,
+  invoiceExpenseTemplates: DEFAULT_INVOICE_EXPENSE_TEMPLATES,
 };
 
 const readLocal = <T>(key: string, fallback: T): T => {

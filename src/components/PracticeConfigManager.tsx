@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import { SlidersHorizontal, Plus, X, Check, RefreshCw, AlertCircle, MessageSquare, Building2, Download, Upload, RotateCcw, Settings2, ShieldCheck, Palette, ChevronDown } from 'lucide-react';
 import {
   AppPreferences,
+  DEFAULT_INVOICE_EXPENSE_TEMPLATES,
   DEFAULT_INVOICE_SERVICE_TEMPLATES,
   DEFAULT_WHATSAPP_TEMPLATES,
   FirmProfileSettings,
@@ -146,6 +147,27 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
     setInvoiceTemplates(cleaned);
     const res = await onSavePreferences(nextPrefs);
     showInvTplMsg(res.error ? `Not saved: ${res.error}` : 'Saved', !!res.error);
+  };
+
+  const [expenseTemplates, setExpenseTemplates] = useState<InvoiceServiceTemplate[]>(
+    preferences.invoiceExpenseTemplates && preferences.invoiceExpenseTemplates.length > 0
+      ? preferences.invoiceExpenseTemplates
+      : DEFAULT_INVOICE_EXPENSE_TEMPLATES
+  );
+  const [expTplMsg, showExpTplMsg] = useFeedback();
+  const saveExpenseTemplates = async (nextList = expenseTemplates) => {
+    const cleaned = nextList
+      .filter((t) => t.label.trim() || t.description.trim())
+      .map((t) => ({
+        ...t,
+        label: t.label.trim() || t.description.trim().slice(0, 28),
+        description: t.description.trim() || t.label.trim(),
+      }));
+    const nextPrefs = { ...prefs, invoiceExpenseTemplates: cleaned };
+    setPrefs(nextPrefs);
+    setExpenseTemplates(cleaned);
+    const res = await onSavePreferences(nextPrefs);
+    showExpTplMsg(res.error ? `Not saved: ${res.error}` : 'Saved', !!res.error);
   };
   useEffect(() => setPrefs(preferences), [preferences]);
   const [prefsMsg, showPrefsMsg] = useFeedback();
@@ -751,6 +773,88 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
                 {invTplMsg && <Saved error={invTplMsg.error}>{invTplMsg.text}</Saved>}
                 <Button variant="primary" onClick={() => saveInvoiceTemplates()}>
                   Save Service Templates
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="Reimbursement & OOP templates"
+              description="Dropdown options shown in the Invoice Generator under Reimbursements & OOP"
+              actions={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={Plus}
+                  onClick={() =>
+                    setExpenseTemplates((prev) => [
+                      ...prev,
+                      { id: `exp-tpl-${Date.now()}`, label: '', description: '', defaultAmount: 0 },
+                    ])
+                  }
+                >
+                  Add Template
+                </Button>
+              }
+            />
+            <div className="p-4 space-y-2.5">
+              {expenseTemplates.map((tpl, idx) => (
+                <div key={tpl.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <Input
+                    placeholder="Short label (e.g. GST Late Fee)"
+                    value={tpl.label}
+                    onChange={(e) =>
+                      setExpenseTemplates((prev) => prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))
+                    }
+                    className="sm:col-span-4 h-8 text-xs"
+                  />
+                  <Input
+                    placeholder="Reimbursement line description"
+                    value={tpl.description}
+                    onChange={(e) =>
+                      setExpenseTemplates((prev) => prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)))
+                    }
+                    className="sm:col-span-6 h-8 text-xs"
+                  />
+                  <div className="sm:col-span-2 flex items-center gap-1.5">
+                    <Input
+                      type="number"
+                      min="0"
+                      placeholder="₹"
+                      value={tpl.defaultAmount ?? ''}
+                      onChange={(e) =>
+                        setExpenseTemplates((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, defaultAmount: Number(e.target.value) || 0 } : x))
+                        )
+                      }
+                      className="h-8 text-xs font-mono text-right"
+                    />
+                    <IconButton
+                      icon={X}
+                      label="Remove template"
+                      size="sm"
+                      onClick={() => setExpenseTemplates((prev) => prev.filter((_, i) => i !== idx))}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="px-4 py-3 border-t border-line bg-subtle/60 flex items-center justify-between gap-3">
+              <Button
+                variant="ghost"
+                icon={RotateCcw}
+                onClick={() => {
+                  setExpenseTemplates(DEFAULT_INVOICE_EXPENSE_TEMPLATES);
+                  saveExpenseTemplates(DEFAULT_INVOICE_EXPENSE_TEMPLATES);
+                }}
+              >
+                Restore Defaults
+              </Button>
+              <div className="flex items-center gap-3">
+                {expTplMsg && <Saved error={expTplMsg.error}>{expTplMsg.text}</Saved>}
+                <Button variant="primary" onClick={() => saveExpenseTemplates()}>
+                  Save Reimbursement Templates
                 </Button>
               </div>
             </div>

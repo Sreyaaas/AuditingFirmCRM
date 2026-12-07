@@ -21,7 +21,7 @@ import {
 import html2pdf from 'html2pdf.js';
 import { Client, DebtorRecord, OfficeBillingEntry, StaffMember } from '../types/crm';
 import { NewClientModal } from './NewClientModal';
-import { AppPreferences, DEFAULT_INVOICE_SERVICE_TEMPLATES, FirmProfileSettings, FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
+import { AppPreferences, DEFAULT_INVOICE_EXPENSE_TEMPLATES, DEFAULT_INVOICE_SERVICE_TEMPLATES, FirmProfileSettings, FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
 import { numberToWordsINR } from '../utils/numberToWords';
 import { sendToIndividual, sendToGroup, cleanWhatsAppPhone, dispatchAppToast, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
 import { Badge, Button, IconButton, Input, Modal, Segmented, Select, formatINR, cn } from './ui';
@@ -502,6 +502,30 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
               amount: tpl.defaultAmount !== undefined ? tpl.defaultAmount : s.amount,
             }
           : s
+      )
+    );
+  };
+
+  const expenseTemplates = useMemo(
+    () =>
+      preferences?.invoiceExpenseTemplates && preferences.invoiceExpenseTemplates.length > 0
+        ? preferences.invoiceExpenseTemplates
+        : DEFAULT_INVOICE_EXPENSE_TEMPLATES,
+    [preferences?.invoiceExpenseTemplates]
+  );
+
+  const handleApplyExpenseTemplate = (id: string, templateId: string) => {
+    const tpl = expenseTemplates.find((t) => t.id === templateId);
+    if (!tpl) return;
+    setExpenses((prev) =>
+      prev.map((e) =>
+        e.id === id
+          ? {
+              ...e,
+              description: tpl.description,
+              amount: tpl.defaultAmount !== undefined && tpl.defaultAmount > 0 ? tpl.defaultAmount : e.amount,
+            }
+          : e
       )
     );
   };
@@ -1286,36 +1310,53 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                 No out-of-pocket or statutory reimbursements added.
               </p>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {expenses.map((item, idx) => (
-                  <div key={item.id} className="flex items-center gap-1.5">
-                    <span className="text-2xs text-fg-subtle font-mono w-4 shrink-0 text-center">
-                      {idx + 1}
-                    </span>
-                    <Input
-                      placeholder="E.g. Late fee - August / Challan"
-                      value={item.description}
-                      onChange={(e) => handleUpdateExpense(item.id, 'description', e.target.value)}
-                      className="h-7 text-xs flex-1"
-                    />
-                    <div className="relative w-24 shrink-0">
-                      <span className="absolute left-2 top-1 text-xs text-fg-subtle">₹</span>
+                  <div key={item.id} className="space-y-1.5 pb-2 border-b border-line/50 last:border-b-0 last:pb-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-2xs text-fg-subtle font-mono w-4 shrink-0 text-center">
+                        {idx + 1}
+                      </span>
+                      <select
+                        aria-label="Reimbursement template"
+                        value={expenseTemplates.find((t) => t.description === item.description)?.id || ''}
+                        onChange={(e) => handleApplyExpenseTemplate(item.id, e.target.value)}
+                        className="h-7 rounded-[6px] border border-line-strong bg-surface px-1.5 text-xs text-fg focus:outline-none focus:ring-2 focus:ring-accent/30 max-w-[145px] shrink-0"
+                      >
+                        <option value="">Template…</option>
+                        {expenseTemplates.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </select>
                       <Input
-                        type="text"
-                        inputMode="decimal"
-                        placeholder="0"
-                        value={item.amount || ''}
-                        onChange={(e) => handleUpdateExpense(item.id, 'amount', e.target.value)}
-                        className="h-7 text-xs pl-5 text-right font-medium num"
+                        placeholder="E.g. Late fee - August / Challan"
+                        value={item.description}
+                        onChange={(e) => handleUpdateExpense(item.id, 'description', e.target.value)}
+                        className="h-7 text-xs flex-1 min-w-0"
                       />
                     </div>
-                    <IconButton
-                      icon={Trash2}
-                      label="Remove expense"
-                      size="sm"
-                      onClick={() => handleRemoveExpense(item.id)}
-                      className="text-fg-subtle hover:text-danger shrink-0"
-                    />
+                    <div className="flex items-center justify-end gap-1.5 pl-5">
+                      <div className="relative w-24 shrink-0">
+                        <span className="absolute left-2 top-1 text-xs text-fg-subtle">₹</span>
+                        <Input
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="0"
+                          value={item.amount || ''}
+                          onChange={(e) => handleUpdateExpense(item.id, 'amount', e.target.value)}
+                          className="h-7 text-xs pl-5 text-right font-medium num"
+                        />
+                      </div>
+                      <IconButton
+                        icon={Trash2}
+                        label="Remove expense"
+                        size="sm"
+                        onClick={() => handleRemoveExpense(item.id)}
+                        className="text-fg-subtle hover:text-danger shrink-0"
+                      />
+                    </div>
                   </div>
                 ))}
               </div>
