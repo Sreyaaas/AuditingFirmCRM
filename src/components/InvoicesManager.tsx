@@ -73,6 +73,7 @@ interface InvoicesManagerProps {
   ) => void | Promise<void>;
   onUpdateBilling?: (updated: OfficeBillingEntry) => void;
   onDeleteBilling?: (idOrInvoiceNo: string) => void;
+  onBulkDeleteBillings?: (idsOrInvNos: string[]) => Promise<void> | void;
   onBatchSyncOneDrive?: (ids: string[]) => void;
 }
 
@@ -89,6 +90,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   onReceivePayment,
   onUpdateBilling,
   onDeleteBilling,
+  onBulkDeleteBillings,
   onBatchSyncOneDrive,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -98,6 +100,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
   const [isExportingBatchPdf, setIsExportingBatchPdf] = useState(false);
   const [invoiceToDelete, setInvoiceToDelete] = useState<OfficeBillingEntry | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [paymentTarget, setPaymentTarget] = useState<OfficeBillingEntry | null>(null);
   const [viewingOneDriveDoc, setViewingOneDriveDoc] = useState<{
     entry: OfficeBillingEntry;
@@ -648,6 +651,16 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                 >
                   {isExportingBatchPdf ? 'Generating PDF…' : `Export PDF (${selectedInvoiceIds.length})`}
                 </Button>
+                {(onBulkDeleteBillings || onDeleteBilling) && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    icon={Trash2}
+                    onClick={() => setConfirmBulkDelete(true)}
+                  >
+                    Delete ({selectedInvoiceIds.length})
+                  </Button>
+                )}
                 <Button size="sm" variant="ghost" onClick={() => setSelectedInvoiceIds([])}>
                   Clear
                 </Button>
@@ -1125,6 +1138,27 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
             onDeleteBilling?.(invoiceToDelete.id || invoiceToDelete.invoiceNumber || '');
             setInvoiceToDelete(null);
           }
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmBulkDelete}
+        onClose={() => setConfirmBulkDelete(false)}
+        title={`Delete ${selectedInvoiceIds.length} selected invoice${selectedInvoiceIds.length === 1 ? '' : 's'}?`}
+        description="Are you sure? This permanently removes the selected invoices and reverses any billed amounts from Debtors."
+        confirmLabel={`Delete ${selectedInvoiceIds.length} Invoices`}
+        danger
+        onConfirm={async () => {
+          const chosen = sortedBillings.filter((b, i) =>
+            selectedInvoiceIds.includes(b.id || `${b.period}-${b.serialNo}-${i}`)
+          );
+          const keys = chosen.map((b) => b.id || b.invoiceNumber || '').filter(Boolean);
+          if (onBulkDeleteBillings) {
+            await onBulkDeleteBillings(keys);
+          } else if (onDeleteBilling) {
+            for (const k of keys) onDeleteBilling(k);
+          }
+          setSelectedInvoiceIds([]);
         }}
       />
 

@@ -117,6 +117,24 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
+    case 'delete_user': {
+      const profileId = String(body.profileId);
+      if (profileId === caller.id) return json({ error: 'You cannot delete your own account' }, 400);
+      const authId = await findAuthId(profileId);
+      // Clear assigned_staff_id references or delete profile first so FK doesn't block
+      await admin.from('clients').update({ assigned_staff_id: null }).eq('assigned_staff_id', profileId);
+      await admin.from('tasks').update({ assigned_staff_id: null }).eq('assigned_staff_id', profileId);
+      await admin.from('itr_filings').update({ assigned_staff_id: null }).eq('assigned_staff_id', profileId);
+      await admin.from('tickets').update({ assigned_staff_id: null }).eq('assigned_staff_id', profileId);
+      const { error: pErr } = await admin.from('profiles').delete().eq('id', profileId);
+      if (pErr) return json({ error: pErr.message }, 400);
+      if (authId) {
+        const { error: aErr } = await admin.auth.admin.deleteUser(authId);
+        if (aErr) return json({ error: aErr.message }, 400);
+      }
+      return json({ ok: true });
+    }
+
     default:
       return json({ error: 'Unknown action' }, 400);
   }

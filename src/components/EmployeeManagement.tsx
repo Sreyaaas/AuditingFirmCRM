@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, KeyRound, UserPlus, MoreHorizontal, Pencil } from 'lucide-react';
+import { Plus, KeyRound, UserPlus, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
 import { UserProfile, UserRole } from '../types/crm';
 import type { NewMemberInput } from '../services/authService';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from '../services/authService';
@@ -8,6 +8,7 @@ import {
   Avatar,
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   IconButton,
@@ -35,6 +36,7 @@ interface EmployeeManagementProps {
   onToggleStatus: (userId: string) => Promise<{ error?: string }>;
   onUpdateEmployee: (userId: string, patch: Partial<UserProfile>) => void;
   onSetPassword: (userId: string, password: string) => Promise<{ error?: string }>;
+  onDeleteEmployee?: (userId: string) => Promise<{ error?: string }>;
   onSelectEmployeeWork?: (employeeName: string) => void;
 }
 
@@ -60,6 +62,7 @@ export const EmployeeManagement: React.FC<EmployeeManagementProps> = ({
   onToggleStatus,
   onUpdateEmployee,
   onSetPassword,
+  onDeleteEmployee,
   onSelectEmployeeWork,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -81,6 +84,7 @@ export const EmployeeManagement: React.FC<EmployeeManagementProps> = ({
   const [editFor, setEditFor] = useState<UserProfile | null>(null);
   const [editName, setEditName] = useState('');
   const [editDesignation, setEditDesignation] = useState('');
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<UserProfile | null>(null);
 
   const filtered = profiles.filter((p) => {
     if (roleFilter !== 'all' && p.role !== roleFilter) return false;
@@ -280,6 +284,9 @@ export const EmployeeManagement: React.FC<EmployeeManagementProps> = ({
                           { value: 'edit', label: 'Edit name & title', icon: Pencil },
                           { value: 'password', label: 'Set password', icon: KeyRound },
                           ...(isSelf ? [] : [{ value: 'status', label: inactive ? 'Activate' : 'Deactivate', danger: !inactive }]),
+                          ...(!isSelf && inactive && onDeleteEmployee
+                            ? [{ value: 'delete', label: 'Delete permanently…', icon: Trash2, danger: true }]
+                            : []),
                         ]}
                         onSelect={(v) => {
                           if (v === 'edit') {
@@ -293,6 +300,7 @@ export const EmployeeManagement: React.FC<EmployeeManagementProps> = ({
                             setPwError(null);
                           }
                           if (v === 'status') onToggleStatus(emp.id);
+                          if (v === 'delete') setConfirmDeleteUser(emp);
                         }}
                       />
                     </div>
@@ -439,6 +447,19 @@ export const EmployeeManagement: React.FC<EmployeeManagementProps> = ({
           </Field>
         </form>
       </Modal>
+      <ConfirmDialog
+        isOpen={!!confirmDeleteUser}
+        onClose={() => setConfirmDeleteUser(null)}
+        title={`Permanently delete ${confirmDeleteUser?.name ?? 'user'}?`}
+        description="Are you sure? This permanently removes their login and profile. Existing clients, tasks, and calls will remain unassigned. This cannot be undone."
+        confirmLabel="Delete Permanently"
+        danger
+        onConfirm={async () => {
+          if (confirmDeleteUser && onDeleteEmployee) {
+            await onDeleteEmployee(confirmDeleteUser.id);
+          }
+        }}
+      />
     </div>
   );
 };

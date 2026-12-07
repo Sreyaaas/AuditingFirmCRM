@@ -80,6 +80,7 @@ import {
   adminCreateMember,
   adminSetActive,
   adminSetPassword,
+  adminDeleteMember,
   getSession,
   NewMemberInput,
   onAuthChange,
@@ -649,6 +650,21 @@ export function App() {
     return {};
   };
 
+  const handleDeleteEmployee = async (userId: string): Promise<{ error?: string }> => {
+    if (!isAdmin) return { error: 'Only administrators can delete users.' };
+    if (LOCAL_MODE) return { error: 'Connect the database to delete users.' };
+    const target = profiles.find((p) => p.id === userId);
+    const res = await adminDeleteMember(userId);
+    if (res.error) {
+      showToast(res.error, true);
+      return { error: res.error };
+    }
+    setProfiles((prev) => prev.filter((p) => p.id !== userId));
+    showToast(`${target?.name ?? 'Member'} permanently deleted`);
+    addActivityLog('Team member deleted', `Permanently deleted ${target?.name ?? ''} (${target?.email ?? userId})`, undefined, 'Account');
+    return {};
+  };
+
   // ------------------------------------------------------- filings
   const handleUpdateMonthlyStatus = async (taskId: string, newStatus: FilingStatus, arn?: string) => {
     const task = monthlyTasks.find((t) => t.id === taskId);
@@ -902,6 +918,17 @@ export function App() {
     setMonthlyTasks((prev) => prev.filter((t) => t.id !== id));
     showToast('Task deleted');
     addActivityLog('Task deleted', `${task?.filingType ?? ''} for ${task?.period ?? ''}`, task?.clientName, 'Task');
+  };
+
+  const handleBulkDeleteTasks = async (ids: string[]) => {
+    if (!isAdmin || ids.length === 0) return;
+    const idSet = new Set(ids);
+    const results = await Promise.all(ids.map((id) => deleteTaskFromDb(id)));
+    const firstErr = results.find((r) => r.error);
+    if (firstErr?.error) return showToast(firstErr.error, true);
+    setMonthlyTasks((prev) => prev.filter((t) => !idSet.has(t.id)));
+    showToast(`Deleted ${ids.length} task(s)`);
+    addActivityLog('Tasks bulk deleted', `Removed ${ids.length} compliance task(s)`, undefined, 'Task');
   };
 
   const handleDeleteITR = async (id: string) => {
@@ -1505,6 +1532,42 @@ export function App() {
     reportSave(res, 'Invoice deletion');
   };
 
+  const handleBulkDeleteBillings = async (keys: string[]) => {
+    if (!isAdmin || keys.length === 0) return;
+    const keySet = new Set(keys);
+    const targets = billings.filter((b) => (b.id && keySet.has(b.id)) || (b.invoiceNumber && keySet.has(b.invoiceNumber)));
+    setBillings((prev) => prev.filter((b) => !(b.id && keySet.has(b.id)) && !(b.invoiceNumber && keySet.has(b.invoiceNumber))));
+
+    const workingDebtors = [...debtors];
+    const touchedDebtors = new Map<string, DebtorRecord>();
+    for (const target of targets) {
+      if (target.billingStatus === 'Pending') continue;
+      const matched = findDebtorForBilling(workingDebtors, clients, {
+        debtorId: target.debtorId,
+        clientId: target.clientId,
+        clientName: target.clientName,
+      });
+      if (matched) {
+        const revPeriod = target.period || collectMonths([matched]).pop() || currentMonthKey();
+        let next = adjustBilling(matched, -invoiceTotalOf(target), revPeriod);
+        const paid = invoicePaidOf(target);
+        if (paid > 0) next = adjustPayment(next, -paid, revPeriod);
+        const idx = workingDebtors.findIndex((d) => d.id === matched.id);
+        if (idx >= 0) workingDebtors[idx] = next;
+        touchedDebtors.set(next.id, next);
+      }
+    }
+    if (touchedDebtors.size > 0) {
+      setDebtors(workingDebtors);
+      await Promise.all(Array.from(touchedDebtors.values()).map((d) => saveDebtorToDb(d)));
+    }
+    const results = await Promise.all(keys.map((k) => deleteBillingFromDb(k)));
+    const firstErr = results.find((r) => r.error);
+    if (firstErr) reportSave(firstErr, 'Bulk invoice deletion');
+    showToast(`Deleted ${targets.length} invoice(s)`);
+    addActivityLog('Invoices bulk deleted', `Removed ${targets.length} invoice(s)`, undefined, 'Payment');
+  };
+
   const handleAddDebtorAccount = async (newDebtor: DebtorRecord) => {
     setDebtors((prev) => [newDebtor, ...prev.filter((d) => d.id !== newDebtor.id && d.clientName.toLowerCase() !== newDebtor.clientName.toLowerCase())]);
     showToast(`${newDebtor.clientName} added to debtors`);
@@ -1741,6 +1804,7 @@ export function App() {
                 dueSoonDays={preferences.dueSoonDays}
                 onUpdateStatus={handleUpdateMonthlyStatus}
                 onDelete={isAdmin ? handleDeleteTask : undefined}
+                onBulkDelete={isAdmin ? handleBulkDeleteTasks : undefined}
                 onOpenWhatsApp={(task) => openWhatsApp({ task })}
                 onSelectClient={handleSelectClient}
                 onAddNewTask={(service) => handleOpenNewTaskWithService('monthly', service, true)}
@@ -1935,6 +1999,7 @@ export function App() {
                 dueSoonDays={preferences.dueSoonDays}
                 onUpdateStatus={handleUpdateMonthlyStatus}
                 onDelete={isAdmin ? handleDeleteTask : undefined}
+                onBulkDelete={isAdmin ? handleBulkDeleteTasks : undefined}
                 onOpenWhatsApp={(task) => openWhatsApp({ task })}
                 onSelectClient={handleSelectClient}
                 onAddNewTask={(service) => handleOpenNewTaskWithService('quarterly', service, true)}
@@ -2167,6 +2232,7 @@ export function App() {
                     saveBillingToDb(updated);
                   }}
                   onDeleteBilling={isAdmin ? handleDeleteBilling : undefined}
+                  onBulkDeleteBillings={isAdmin ? handleBulkDeleteBillings : undefined}
                 />
               ) : (
                 restricted('Invoices and billing registers are visible to administrators and staff given fee access.')
@@ -2233,6 +2299,7 @@ export function App() {
                   onToggleStatus={handleToggleEmployeeStatus}
                   onUpdateEmployee={handleUpdateEmployee}
                   onSetPassword={handleSetEmployeePassword}
+                  onDeleteEmployee={isAdmin ? handleDeleteEmployee : undefined}
                   onSelectEmployeeWork={(name) => {
                     const staff = staffList.find((s) => s.name === name);
                     if (staff) {

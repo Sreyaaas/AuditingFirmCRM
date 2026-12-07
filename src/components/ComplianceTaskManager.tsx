@@ -32,6 +32,7 @@ interface ComplianceTaskManagerProps {
   onUpdateStatus: (taskId: string, newStatus: FilingStatus, arn?: string) => void;
   /** Administrators only. */
   onDelete?: (taskId: string) => void;
+  onBulkDelete?: (taskIds: string[]) => Promise<void> | void;
   /** Unfiled tasks due within this many days are highlighted. */
   dueSoonDays?: number;
   onOpenWhatsApp: (task: MonthlyTask) => void;
@@ -75,6 +76,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   onOpenWhatsApp,
   onSelectClient,
   onDelete,
+  onBulkDelete,
   onAddNewTask,
   onBulkGenerateInvoices,
   onGenerateMonthTasks,
@@ -82,6 +84,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   dueDayConfig = { gstr1: 11, gstr3b: 20, tds: 7 },
 }) => {
   const [confirmDelete, setConfirmDelete] = useState<MonthlyTask | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [internalServiceTab, setInternalServiceTab] = useState<string>('All');
 
   const activeServiceTab = propActiveServiceTab !== undefined ? propActiveServiceTab : internalServiceTab;
@@ -493,6 +496,16 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                       Generate Invoices
                     </Button>
                   )}
+                  {(onBulkDelete || onDelete) && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      icon={Trash2}
+                      onClick={() => setConfirmBulkDelete(true)}
+                    >
+                      Delete ({selectedTaskIds.length})
+                    </Button>
+                  )}
                   <Button size="sm" variant="ghost" onClick={() => setSelectedTaskIds([])}>
                     Clear
                   </Button>
@@ -725,6 +738,23 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
         confirmLabel="Delete Task"
         danger
         onConfirm={() => confirmDelete && onDelete?.(confirmDelete.id)}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmBulkDelete}
+        onClose={() => setConfirmBulkDelete(false)}
+        title={`Delete ${selectedTaskIds.length} selected task${selectedTaskIds.length === 1 ? '' : 's'}?`}
+        description="Are you sure? This permanently removes all selected compliance tasks and cannot be undone."
+        confirmLabel={`Delete ${selectedTaskIds.length} Tasks`}
+        danger
+        onConfirm={async () => {
+          if (onBulkDelete) {
+            await onBulkDelete(selectedTaskIds);
+          } else if (onDelete) {
+            for (const id of selectedTaskIds) onDelete(id);
+          }
+          setSelectedTaskIds([]);
+        }}
       />
 
       {onClearGeneratedTasks && (

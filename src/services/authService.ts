@@ -115,3 +115,5 @@ export const adminCreateMember = (input: NewMemberInput) => invokeAdmin<{ profil
 export const adminSetPassword = (profileId: string, password: string) => invokeAdmin({ action: 'set_password', profileId, password });
 
 export const adminSetActive = (profileId: string, active: boolean) => invokeAdmin({ action: 'set_status', profileId, active });
+
+export const adminDeleteMember = (profileId: string) => invokeAdmin({ action: 'delete_user', profileId });
