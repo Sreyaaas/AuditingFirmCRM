@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Search, Plus, Moon, Sun, Check, ChevronDown, Menu, LogOut, KeyRound, Download } from 'lucide-react';
+import { Search, Plus, Moon, Sun, Check, ChevronDown, Menu, LogOut, KeyRound, Download, RefreshCw } from 'lucide-react';
 import { UserProfile } from '../types/crm';
 import { LIGHT_THEMES, DARK_THEMES } from '../types/themes';
 import { Avatar, Badge, Button, IconButton, Kbd, cn } from './ui';
@@ -20,6 +20,7 @@ interface HeaderProps {
   onSelectTheme?: (theme: string) => void;
   colourAccents?: boolean;
   onToggleColourAccents?: (on: boolean) => void;
+  onRefreshData?: () => Promise<void> | void;
   onOpenNewTask: () => void;
   onToggleMobileSidebar?: () => void;
 }
@@ -62,6 +63,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSelectTheme,
   colourAccents = true,
   onToggleColourAccents,
+  onRefreshData,
   onOpenNewTask,
   onToggleMobileSidebar,
 }) => {
@@ -131,6 +133,16 @@ export const Header: React.FC<HeaderProps> = ({
           <Kbd>Ctrl K</Kbd>
         </button>
         <IconButton icon={Search} label="Search" onClick={onOpenCommandPalette} className="md:hidden" />
+
+        {onRefreshData && (
+          <IconButton
+            icon={RefreshCw}
+            label="Sync latest data"
+            onClick={() => {
+              onRefreshData();
+            }}
+          />
+        )}
 
         {/* Light / Dark Theme Toggle (Firm Signature / Midnight Zinc) */}
         <IconButton

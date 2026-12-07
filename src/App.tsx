@@ -361,8 +361,11 @@ export function App() {
   const canViewFees = Boolean(currentUser && (isAdmin || currentUser.canAccessFinancials));
   const canEditFees = Boolean(currentUser && (isAdmin || currentUser.canEditPayments));
 
-  const loadAll = useCallback(async () => {
-    setDataState('loading');
+  const lastLoadedAtRef = useRef<number>(0);
+  const hasOpenEditModalRef = useRef<boolean>(false);
+
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) setDataState('loading');
     try {
       const [cfg, cl, tk, pr, itr, deb, bil, gst, tix, logs, settings, md] = await Promise.all([
         fetchPracticeConfigs(),
@@ -409,6 +412,7 @@ export function App() {
       setPreferences(settings.preferences);
       setFirmProfile(settings.firmProfile);
       setTemplates(settings.templates);
+      lastLoadedAtRef.current = Date.now();
       setDataState('ready');
 
       // Persist automatic IST month/year rollovers and missing client debtors in the background
@@ -427,7 +431,7 @@ export function App() {
       }
     } catch (err) {
       console.error('Initial load failed:', err);
-      setDataState('error');
+      if (!silent) setDataState('error');
     }
   }, []);
 
@@ -435,6 +439,19 @@ export function App() {
   useEffect(() => {
     if (LOCAL_MODE || !sessionUserId) return;
     loadAll();
+  }, [sessionUserId, loadAll]);
+
+  // Lightweight multi-user sync: refresh silently when returning to tab (>45s since last load) and no edit modal is open
+  useEffect(() => {
+    if (LOCAL_MODE || !sessionUserId) return;
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastLoadedAtRef.current < 45_000) return;
+      if (hasOpenEditModalRef.current) return;
+      loadAll(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
   }, [sessionUserId, loadAll]);
 
   const monthlyWorkTasks = useMemo(
@@ -536,6 +553,7 @@ export function App() {
   const [invoiceModalTarget, setInvoiceModalTarget] = useState<Client | DebtorRecord | null>(null);
   const [invoicePrefillBilling, setInvoicePrefillBilling] = useState<OfficeBillingEntry | null>(null);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
+  hasOpenEditModalRef.current = Boolean(isInvoiceModalOpen || editingClient || isNewTaskOpen || isNewTicketOpen);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const toastTimer = useRef<number>();
@@ -1296,16 +1314,25 @@ export function App() {
     };
   }) => {
     const totalAmount = billingData.amount + (billingData.oopExpenses || 0);
-    const invoiceNumber =
+    const prefix = preferences.invoicePrefix || 'SA/';
+    let invoiceNumber =
       billingData.invoiceNumber ||
-      `${preferences.invoicePrefix}${String(preferences.nextInvoiceNumber).padStart(4, '0')}`;
+      `${prefix}${String(preferences.nextInvoiceNumber).padStart(4, '0')}`;
     const date = billingData.date || new Date().toISOString().slice(0, 10);
     const period = date.slice(0, 7) || currentMonthKey();
 
-    // Check if updating an existing invoice
-    const existingIndex = billings.findIndex(
-      (b) => (billingData.invoiceNumber && b.invoiceNumber === billingData.invoiceNumber) || (b.id && billingData.id && b.id === billingData.id)
-    );
+    // Only update an existing invoice when editing by its ID (never overwrite another client's invoice on number collision)
+    const existingIndex = billingData.id
+      ? billings.findIndex((b) => b.id === billingData.id)
+      : -1;
+
+    if (existingIndex < 0 && billings.some((b) => b.invoiceNumber === invoiceNumber)) {
+      const maxExistingNum = billings.reduce((max, b) => {
+        const m = /(\d+)$/.exec(b.invoiceNumber || '');
+        return m ? Math.max(max, parseInt(m[1], 10)) : max;
+      }, preferences.nextInvoiceNumber - 1);
+      invoiceNumber = `${prefix}${String(maxExistingNum + 1).padStart(4, '0')}`;
+    }
 
     const existing = existingIndex >= 0 ? billings[existingIndex] : null;
     const advanceAmt = Number(billingData.advanceReceived ?? existing?.advanceReceived ?? 0) || 0;
@@ -1619,7 +1646,7 @@ export function App() {
 
   if (!LOCAL_MODE && dataState !== 'ready') {
     return dataState === 'error' ? (
-      <FullScreenMessage title="Could not load data" description="Check your connection and try again." action={<Button onClick={loadAll}>Retry</Button>} />
+      <FullScreenMessage title="Could not load data" description="Check your connection and try again." action={<Button onClick={() => loadAll()}>Retry</Button>} />
     ) : (
       <FullScreenMessage title="Loading…" />
     );
@@ -1716,6 +1743,7 @@ export function App() {
           onSelectTheme={setActiveTheme}
           colourAccents={colourAccents}
           onToggleColourAccents={setColourAccents}
+          onRefreshData={!LOCAL_MODE ? () => loadAll(true).then(() => showToast('Synced latest data')) : undefined}
           onOpenNewTask={() => {
             setInitialTaskCategory('monthly');
             setInitialTaskService(undefined);
@@ -2195,15 +2223,17 @@ export function App() {
                 }}
                 onDeleteRecord={async (id) => {
                   setMasterData((prev) => prev.filter((x) => x.id !== id));
-                  await deleteMasterDataRecordFromDb(id);
-                  showToast('Client removed from Master Data');
+                  const res = await deleteMasterDataRecordFromDb(id);
+                  reportSave(res, 'Master Data deletion');
+                  if (!res.error) showToast('Client removed from Master Data');
                 }}
                 onStartNextPeriod={async (category: MasterDataCategory, nextKey: string) => {
                   const nextAll = startNextMasterPeriod(masterData, category, nextKey);
                   setMasterData(nextAll);
                   const changed = nextAll.filter((r) => r.category === category);
-                  await bulkSaveMasterDataToDb(changed);
-                  showToast(`Started ${nextKey} · Active clients carried forward`);
+                  const res = await bulkSaveMasterDataToDb(changed);
+                  reportSave(res, 'Master Data rollover');
+                  if (!res.error) showToast(`Started ${nextKey} · Active clients carried forward`);
                 }}
               />
             )}

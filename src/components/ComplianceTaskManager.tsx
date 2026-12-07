@@ -96,8 +96,23 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [filingTypeFilter, setFilingTypeFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const periods = periodOptions || ['Aug 2026', 'Sep 2026', 'Oct 2026', 'Nov 2026'];
-  const [selectedPeriod, setSelectedPeriod] = useState<string>(periods[periods.length - 2] || periods[0] || 'Oct 2026');
+  const periods = React.useMemo(() => {
+    if (periodOptions && periodOptions.length > 0) return ['All Months', ...periodOptions];
+    const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const now = new Date();
+    const curLabel = `${MONTH_SHORT[now.getMonth()]} ${now.getFullYear()}`;
+    const set = new Set<string>(tasks.map((t) => t.period).filter(Boolean));
+    set.add(curLabel);
+    const sorted = Array.from(set).sort((a, b) => {
+      const [ma, ya] = a.split(/\s+/);
+      const [mb, yb] = b.split(/\s+/);
+      const da = Number(ya || 0) * 12 + MONTH_SHORT.indexOf(ma);
+      const db = Number(yb || 0) * 12 + MONTH_SHORT.indexOf(mb);
+      return da - db;
+    });
+    return ['All Months', ...sorted];
+  }, [periodOptions, tasks]);
+  const [selectedPeriod, setSelectedPeriod] = useState<string>('All Months');
   const [staffFilterState, setStaffFilterState] = useState<string>(selectedStaffId || 'all');
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [openStatusMenuId, setOpenStatusMenuId] = useState<string | null>(null);
@@ -155,12 +170,14 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
 
   const countForService = (tab: string) => {
     return tasks.filter((t) => {
+      if (selectedPeriod !== 'All Months' && t.period !== selectedPeriod) return false;
       if (effectiveStaffFilter && t.assignedStaffId !== effectiveStaffFilter) return false;
       return matchService(t.filingType, tab);
     }).length;
   };
 
   const filteredTasks = tasks.filter((task) => {
+    if (selectedPeriod !== 'All Months' && task.period !== selectedPeriod) return false;
     if (effectiveStaffFilter && task.assignedStaffId !== effectiveStaffFilter) return false;
     if (activeServiceTab !== 'All' && !matchService(task.filingType, activeServiceTab)) return false;
     if (statusFilter !== 'all' && task.status !== statusFilter) return false;
@@ -228,6 +245,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   // Tab counts dynamically computed based on activeServiceTab
   const countForStatus = (status: string) => {
     return tasks.filter((t) => {
+      if (selectedPeriod !== 'All Months' && t.period !== selectedPeriod) return false;
       if (effectiveStaffFilter && t.assignedStaffId !== effectiveStaffFilter) return false;
       if (activeServiceTab !== 'All' && !matchService(t.filingType, activeServiceTab)) return false;
       if (status === 'all') return true;
@@ -364,7 +382,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                 size="md"
                 icon={CalendarPlus}
                 onClick={() => {
-                  setGenPeriod(selectedPeriod);
+                  setGenPeriod(selectedPeriod !== 'All Months' ? selectedPeriod : (periods[periods.length - 1] || 'Dec 2026'));
                   setIsGenerateOpen(true);
                 }}
               >
