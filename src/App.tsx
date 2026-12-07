@@ -1253,6 +1253,7 @@ export function App() {
     amount: number;
     oopExpenses?: number;
     advanceReceived?: number;
+    previousOutstandingOverride?: number;
     description: string;
     lineItems?: InvoiceLineItem[];
     invoiceNumber?: string;
@@ -1399,6 +1400,12 @@ export function App() {
 
     const ledgerPeriod = period || collectMonths([targetDebtor]).pop() || currentMonthKey();
     let updatedDebtor = targetDebtor;
+    if (
+      billingData.previousOutstandingOverride !== undefined &&
+      updatedDebtor.currentBalance !== billingData.previousOutstandingOverride
+    ) {
+      updatedDebtor = setDebtorBalance(updatedDebtor, billingData.previousOutstandingOverride, ledgerPeriod);
+    }
     if (existing && existing.billingStatus !== 'Pending') {
       const billedDelta = totalAmount - invoiceTotalOf(existing);
       const paidDelta = billingData.spotPayment ? spotPaid - invoicePaidOf(existing) : 0;

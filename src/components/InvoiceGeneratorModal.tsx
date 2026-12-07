@@ -57,6 +57,7 @@ export interface InvoiceGeneratorModalProps {
     amount: number;
     oopExpenses: number;
     advanceReceived?: number;
+    previousOutstandingOverride?: number;
     description: string;
     lineItems?: InvoiceLineItem[];
     invoiceNumber: string;
@@ -924,6 +925,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         amount: servicesTotal,
         oopExpenses: expensesTotal,
         advanceReceived: Number(advanceReceived) || 0,
+        previousOutstandingOverride: includeOutstanding ? Math.max(0, Number(debtorBalance) || 0) : undefined,
         description: primaryServiceDesc,
         lineItems: combinedLineItems,
         invoiceNumber,
