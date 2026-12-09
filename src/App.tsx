@@ -2511,6 +2511,8 @@ export function App() {
         lockCategory={isCategoryLocked}
         filingTypes={practiceConfigs.filing_types}
         onAddTask={handleAddTask}
+        onAddClient={handleAddNewClient}
+        entityTypes={practiceConfigs.entity_types}
       />
 
       <NewTicketModal

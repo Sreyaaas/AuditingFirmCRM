@@ -191,6 +191,12 @@ Dropdown lists remain in `practice_configs`.
   The last download date is remembered per device (localStorage `crm-last-backup`) and a weekly copy
   is suggested when it is over 7 days old. There is no restore-from-backup yet.
 
+## 6d. New client from task forms, optional GSTIN (9 Dec 2026)
+* The New Task / New Assignment dialog (Monthly, Quarterly, Annual and Other Assignments) has a **New Client** button beside the client picker. It opens the normal Add Client dialog; once saved, the client is selected and its phone and GSTIN are filled in. If the save fails, nothing is selected.
+* **GSTIN is optional** in the task form (it already was in the client form and database). Blank GSTINs show as "Unregistered".
+* Financial year options and default periods in the task form are worked out from today's date instead of being fixed to 2026-27.
+* e2e tests updated for the Moon/Sun theme switch and the renamed Monthly / Annual Compliance pages.
+
 ## 7. Known gaps / next steps
 * Bulk delete, and undo for deletes (use Archive when in doubt).
 * `src/utils/whatsapp.ts`: only `sendToGroup` is used; the other helpers are unused.

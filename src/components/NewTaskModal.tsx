@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ListChecks, Briefcase, Calendar } from 'lucide-react';
+import { ListChecks, Briefcase, UserPlus } from 'lucide-react';
+import { NewClientModal } from './NewClientModal';
 import { Button, Field, Input, Modal, Select, Tabs, Textarea } from './ui';
 import { Client, MonthlyTask, StaffMember, FilingStatus, TaskCategory } from '../types/crm';
 
@@ -13,6 +14,9 @@ interface NewTaskModalProps {
   initialService?: string;
   lockCategory?: boolean;
   onAddTask: (task: MonthlyTask) => void;
+  /** When given, a client can be added from inside this form without leaving it. */
+  onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<Client | void> | Client | void;
+  entityTypes?: string[];
 }
 
 const CATEGORY_OPTIONS: { value: TaskCategory; label: string }[] = [
@@ -57,14 +61,12 @@ const SERVICES_BY_CATEGORY: Record<TaskCategory, string[]> = {
   other: [],
 };
 
-const FINANCIAL_YEARS = [
-  '2026-27 (Current)',
-  '2025-26',
-  '2024-25',
-  '2023-24',
-  '2022-23',
-  '2021-22',
-];
+/** Indian financial year (April–March) that contains `d`, as its starting calendar year. */
+const fyStartYear = (d: Date) => (d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1);
+const fyLabel = (startYear: number) => `${startYear}-${String((startYear + 1) % 100).padStart(2, '0')}`;
+const CURRENT_FY_START = fyStartYear(new Date());
+/** The current year first, then the five before it (back to 2021-22 in FY 2026-27). */
+const FINANCIAL_YEARS = Array.from({ length: 6 }, (_, i) => (i === 0 ? `${fyLabel(CURRENT_FY_START)} (Current)` : fyLabel(CURRENT_FY_START - i)));
 
 const findMatchingService = (cat: TaskCategory, service?: string): string => {
   const list = SERVICES_BY_CATEGORY[cat] || [];
@@ -105,6 +107,8 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
   initialService,
   lockCategory = false,
   onAddTask,
+  onAddClient,
+  entityTypes = [],
 }) => {
   const today = new Date();
   const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -116,12 +120,22 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
   const [gstin, setGstin] = useState('');
   const [phone, setPhone] = useState('');
   const [assignedStaffId, setAssignedStaffId] = useState(staffList[0]?.id || '');
-  const [financialYear, setFinancialYear] = useState('2026-27 (Current)');
+  const [financialYear, setFinancialYear] = useState(FINANCIAL_YEARS[0]);
   const [filingType, setFilingType] = useState<string>(resolvedInitialService);
   const [assignmentTitle, setAssignmentTitle] = useState('');
   const [notes, setNotes] = useState('');
   const [estimatedFee, setEstimatedFee] = useState<number | ''>('');
   const [status, setStatus] = useState<FilingStatus>('In Progress');
+  const [isAddClientOpen, setIsAddClientOpen] = useState(false);
+  // A client added from this form, kept until it appears in the clients list.
+  const [addedClient, setAddedClient] = useState<Client | null>(null);
+  const clientOptions = addedClient && !clients.some((c) => c.id === addedClient.id) ? [addedClient, ...clients] : clients;
+  const nextClientCode = `C-${String(
+    clients.reduce((max, c) => {
+      const m = /^C-(\d+)$/i.exec((c.clientCode || '').trim());
+      return m ? Math.max(max, parseInt(m[1], 10)) : max;
+    }, 0) + 1
+  ).padStart(3, '0')}`;
 
   const getModalTitle = () => {
     if (category === 'other') return 'New Client Assignment';
@@ -162,10 +176,15 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
   const getDefaultPeriod = (cat: TaskCategory) => {
     const prevMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
     if (cat === 'monthly') return prevMonth.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
-    if (cat === 'quarterly') return 'Q2 (Jul - Sep 2026)';
-    if (cat === 'annual') return 'FY 2025-26';
+    if (cat === 'quarterly') {
+      // The quarter just ended (returns are filed for the previous quarter).
+      const q = new Date(today.getFullYear(), today.getMonth() - 3, 1);
+      const names = ['Q4 (Jan - Mar', 'Q1 (Apr - Jun', 'Q2 (Jul - Sep', 'Q3 (Oct - Dec'];
+      return `${names[Math.floor(q.getMonth() / 3)]} ${q.getFullYear()})`;
+    }
+    if (cat === 'annual') return `FY ${fyLabel(CURRENT_FY_START - 1)}`;
     if (cat === 'weekly') return `Week ${Math.ceil(today.getDate() / 7)} (${today.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })})`;
-    return 'FY 2026-27';
+    return `FY ${fyLabel(CURRENT_FY_START)}`;
   };
 
   const [period, setPeriod] = useState(getDefaultPeriod(initialCategory));
@@ -186,7 +205,7 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
 
   const chooseClient = (id: string) => {
     setClientId(id);
-    const c = clients.find((x) => x.id === id);
+    const c = clientOptions.find((x) => x.id === id);
     if (c) {
       setGstin(c.gstin || '');
       setPhone(c.phone || '');
@@ -199,7 +218,7 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const client = clients.find((c) => c.id === clientId);
+    const client = clientOptions.find((c) => c.id === clientId);
     if (!client) return;
 
     const [y, m, d] = dueDate.split('-').map(Number);
@@ -267,21 +286,37 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
     >
       <form id="new-task-form" onSubmit={handleSubmit} className="space-y-4 pt-1">
         {/* Client Selection */}
-        <Field label="Client" required hint={clients.length === 0 ? 'Add the client on the Clients page first.' : undefined}>
-          <Select required autoFocus value={clientId} onChange={(e) => chooseClient(e.target.value)}>
-            <option value="">Select a client…</option>
-            {clients.map((c) => (
+        <div>
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-xs font-medium text-fg">
+              Client <span className="text-danger">*</span>
+            </span>
+            {onAddClient && (
+              <Button type="button" size="sm" variant="ghost" icon={UserPlus} onClick={() => setIsAddClientOpen(true)}>
+                New Client
+              </Button>
+            )}
+          </div>
+          <Select
+            required
+            autoFocus
+            aria-label="Client"
+            value={clientId}
+            onChange={(e) => chooseClient(e.target.value)}
+          >
+            <option value="">{clientOptions.length === 0 ? 'No clients yet — use New Client' : 'Select a client…'}</option>
+            {clientOptions.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.tradeName} · {c.clientCode}
               </option>
             ))}
           </Select>
-        </Field>
+        </div>
 
         {/* Identifiers */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Field label="GSTIN" required>
-            <Input required value={gstin} onChange={(e) => setGstin(e.target.value)} className="font-mono uppercase" placeholder="32AAAAA0000A1Z5" />
+          <Field label="GSTIN" hint="Optional — leave blank if the client is not registered">
+            <Input value={gstin} onChange={(e) => setGstin(e.target.value)} className="font-mono uppercase" placeholder="32AAAAA0000A1Z5" />
           </Field>
           <Field label="WhatsApp phone number" required>
             <Input required value={phone} onChange={(e) => setPhone(e.target.value)} className="font-mono" placeholder="10-digit mobile" />
@@ -332,7 +367,7 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
 
         {/* FY, Due Date & Estimated Fee */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <Field label="Financial Year" required hint="Supports past years back to 2021-22">
+          <Field label="Financial Year" required hint="Current year and the five before it">
             <Select value={financialYear} onChange={(e) => setFinancialYear(e.target.value)}>
               {FINANCIAL_YEARS.map((fy) => (
                 <option key={fy} value={fy}>
@@ -382,6 +417,28 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
           </Field>
         </div>
       </form>
+
+      {isAddClientOpen && onAddClient && (
+        <NewClientModal
+          isOpen
+          onClose={() => setIsAddClientOpen(false)}
+          staffList={staffList}
+          entityTypes={entityTypes}
+          nextClientCode={nextClientCode}
+          onAddClient={async (newClient, initialOutstanding) => {
+            const saved = await onAddClient(newClient, initialOutstanding);
+            // Nothing returned means the save failed (the app already shows why).
+            if (!saved) return;
+            const finalClient = saved;
+            setAddedClient(finalClient);
+            setClientId(finalClient.id);
+            setGstin(finalClient.gstin || '');
+            setPhone(finalClient.phone || '');
+            if (finalClient.assignedStaffId) setAssignedStaffId(finalClient.assignedStaffId);
+            setIsAddClientOpen(false);
+          }}
+        />
+      )}
     </Modal>
   );
 };

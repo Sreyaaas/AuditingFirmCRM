@@ -135,21 +135,20 @@ async function runTests() {
       failed++;
     }
 
-    // TEST 7: Theme picker (header palette menu)
+    // TEST 7: Light / dark switch in the header
     try {
       const html = await driver.findElement(By.tagName('html'));
       const original = await html.getAttribute('data-theme');
-      const pick = async (name) => {
-        await driver.findElement(By.css('button[aria-label="Select workspace theme"]')).click();
-        await driver.sleep(300);
-        await driver.findElement(By.xpath(`//header//button[contains(., '${name}')]`)).click();
+      const toggle = async () => {
+        await driver.findElement(By.css('header button[aria-label^="Switch to"]')).click();
         await driver.sleep(300);
       };
-      await pick('Midnight Zinc');
+      await toggle();
       const darkAttr = await html.getAttribute('data-theme');
       if (!darkAttr || !darkAttr.endsWith('-dark')) throw new Error(`Expected a dark theme, got ${darkAttr}`);
-      await pick('Firm Signature');
+      await toggle();
       const restored = await html.getAttribute('data-theme');
+      if (restored !== original) throw new Error(`Expected ${original} after switching back, got ${restored}`);
       console.log(`[PASS] Test 7: Theme switched ${original} → ${darkAttr} → ${restored}`);
       passed++;
     } catch (e) {
@@ -180,11 +179,11 @@ async function runTests() {
 
     // TEST 9: Monthly Task Filing Lifecycle & ARN Generation
     try {
-      const monthlyBtn = await driver.findElement(By.xpath("//nav//button[contains(., 'GST & Audit') or contains(., 'Monthly Work')]"));
+      const monthlyBtn = await driver.findElement(By.xpath("//nav//button[contains(., 'Monthly Compliance')]"));
       await monthlyBtn.click();
       await driver.sleep(600);
 
-      const statusBtn = await driver.findElement(By.css('tbody tr button[title="Click to update status"]'));
+      const statusBtn = await driver.findElement(By.css('tbody tr button[title^="Update "]'));
       await statusBtn.click();
       await driver.sleep(300);
 
@@ -212,7 +211,7 @@ async function runTests() {
 
     // TEST 10: ITR Entity Forms & AY 2026-27 Classification
     try {
-      const itrBtn = await driver.findElement(By.xpath("//nav//button[contains(., 'ITR')]"));
+      const itrBtn = await driver.findElement(By.xpath("//nav//button[contains(., 'Annual Compliance')]"));
       await itrBtn.click();
       await driver.sleep(600);
 
