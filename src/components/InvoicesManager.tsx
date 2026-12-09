@@ -780,7 +780,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                         className="h-3.5 w-3.5 cursor-pointer align-middle"
                       />
                     </td>
-                    <td className="num text-right text-fg-faint text-xs">{b.serialNo || rowNum}</td>
+                    <td className="num text-right text-fg-faint text-xs">{rowNum}</td>
                     <td>
                       <span className="font-mono text-xs font-semibold text-fg">
                         {b.invoiceNumber || `SA/${String(b.serialNo || rowNum).padStart(4, '0')}`}

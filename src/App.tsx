@@ -1432,7 +1432,7 @@ export function App() {
     } else {
       savedEntry = {
         id: `bill-${Date.now()}`,
-        serialNo: billings.filter((b) => b.period === period).length + 1,
+        serialNo: billings.reduce((max, b) => Math.max(max, b.serialNo || 0), 0) + 1,
         date,
         clientId: billingData.clientId || resolvedClient?.id,
         debtorId: targetDebtor?.id || billingData.debtorId,
