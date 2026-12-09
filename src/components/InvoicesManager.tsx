@@ -53,6 +53,7 @@ import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { findDebtorForBilling, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf } from '../utils/debtors';
 import { exportBatchInvoicesPdf } from '../utils/invoicePdf';
 import { FirmProfileSettings } from '../services/firmConfigService';
+import { localIsoDate } from '../utils/date';
 
 interface InvoicesManagerProps {
   billings: OfficeBillingEntry[];
@@ -367,7 +368,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
 
     const prefill: OfficeBillingEntry = {
       serialNo: 0,
-      date: new Date().toISOString().slice(0, 10),
+      date: localIsoDate(),
       clientName: matchedClient?.tradeName || item.clientName,
       natureOfService: desc,
       filingMonth: item.period,

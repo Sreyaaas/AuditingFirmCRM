@@ -27,6 +27,7 @@ import { sendToIndividual, sendToGroup, cleanWhatsAppPhone, dispatchAppToast, ge
 import { Badge, Button, IconButton, Input, Modal, Segmented, Select, formatINR, cn } from './ui';
 import { SelectRecipientModal } from './SelectRecipientModal';
 import { findDebtorForBilling, findDebtorForClient, invoicePaidOf } from '../utils/debtors';
+import { localIsoDate } from '../utils/date';
 
 export interface InvoiceLineItem {
   id: string;
@@ -108,7 +109,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   firmProfile,
   onRecordBilling,
 }) => {
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayStr = useMemo(() => localIsoDate(), []);
 
   // Form State
   const [selectedClientId, setSelectedClientId] = useState<string>('');

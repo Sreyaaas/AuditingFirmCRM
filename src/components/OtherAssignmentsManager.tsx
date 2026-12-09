@@ -54,14 +54,11 @@ const ASSIGNMENT_STATUSES: FilingStatus[] = [
   'Completed',
 ];
 
+// 'all', then the current financial year (April–March) and the five before it.
+const CURRENT_FY_START = new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1;
 const FINANCIAL_YEARS = [
   'all',
-  '2026-27',
-  '2025-26',
-  '2024-25',
-  '2023-24',
-  '2022-23',
-  '2021-22',
+  ...Array.from({ length: 6 }, (_, i) => `${CURRENT_FY_START - i}-${String((CURRENT_FY_START - i + 1) % 100).padStart(2, '0')}`),
 ];
 
 export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = ({

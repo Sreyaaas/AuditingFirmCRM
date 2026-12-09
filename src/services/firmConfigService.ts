@@ -168,6 +168,17 @@ const saveRemote = async (key: string, value: unknown): Promise<{ error?: string
   return error ? { error: error.message } : {};
 };
 
+/** Reads one shared setting (admins write, everyone reads). Returns undefined when unavailable. */
+export const loadSharedSetting = async <T>(key: string): Promise<T | undefined> => {
+  if (!isSupabaseConfigured()) return undefined;
+  const { data, error } = await supabase.from('app_settings').select('value').eq('key', key).maybeSingle();
+  if (error || !data) return undefined;
+  return data.value as T;
+};
+
+/** Saves one shared setting. Only administrators may write settings (RLS). */
+export const saveSharedSetting = (key: string, value: unknown) => saveRemote(key, value);
+
 export const saveStoredWhatsAppTemplates = async (templates: WhatsAppTemplateSettings) => {
   writeLocal(STORAGE_KEY_WHATSAPP, templates);
   return saveRemote('whatsapp_templates', templates);

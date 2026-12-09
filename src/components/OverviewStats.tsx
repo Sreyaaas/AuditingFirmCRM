@@ -63,7 +63,11 @@ export const OverviewStats: React.FC<OverviewStatsProps> = ({
   const recurringTotal = relevantTasks.length;
   const filedCount = relevantTasks.filter((t) => t.status === 'Filed').length;
   const docsPendingTasks = relevantTasks.filter((t) => !t.docsReceived || t.status === 'Docs Pending');
-  const docsPendingCount = docsPendingTasks.length;
+  // One client usually has several returns waiting (GSTR-1 and GSTR-3B), so count and name each client once.
+  const docsPendingClients = Array.from(
+    new Map(docsPendingTasks.map((t) => [t.clientId || t.tradeName, t.tradeName || t.clientName])).values()
+  );
+  const docsPendingCount = docsPendingClients.length;
   const overdueTasks = relevantTasks.filter((t) => t.status === 'Overdue');
   const overdueCount = overdueTasks.length;
 
@@ -132,8 +136,10 @@ export const OverviewStats: React.FC<OverviewStatsProps> = ({
       meta: `${staffList.find((s) => s.id === task.assignedStaffId)?.name || 'Unassigned'} · ${task.status} · Due ${formatDate(task.dueDate)}`,
       action: 'Review',
       onClick: () => {
-        if (task.category === 'quarterly' || task.category === 'other') {
-          onNavigateTab('other-assignments');
+        if (task.category === 'quarterly') {
+          onNavigateTab('quarterly');
+        } else if (task.category === 'other') {
+          onNavigateTab('assignments');
         } else if (task.category === 'annual') {
           onNavigateTab('itr');
         } else {
@@ -146,9 +152,9 @@ export const OverviewStats: React.FC<OverviewStatsProps> = ({
           {
             id: 'docs-pending-summary',
             tone: 'neutral' as Tone,
-            title: docsPendingTasks.map((t) => t.tradeName).join(', '),
+            title: `${docsPendingCount} ${docsPendingCount === 1 ? 'client' : 'clients'} yet to send documents`,
             tag: <Badge>Documents pending</Badge>,
-            meta: `${prevLabel} sales and purchase bills needed for GSTR-1 and GSTR-3B.`,
+            meta: `${docsPendingClients.slice(0, 3).join(', ')}${docsPendingCount > 3 ? ` and ${docsPendingCount - 3} more` : ''} · ${prevLabel} sales and purchase bills for GSTR-1 and GSTR-3B`,
             action: 'Send reminder',
             onClick: () => onNavigateTab('monthly', 'Docs Pending'),
           },
@@ -161,7 +167,7 @@ export const OverviewStats: React.FC<OverviewStatsProps> = ({
             tone: 'danger' as Tone,
             title: `${overdueDebtorsCount} ${overdueDebtorsCount === 1 ? 'account' : 'accounts'} with outstanding fees`,
             tag: <Badge tone="danger">Receivables</Badge>,
-            meta: `₹${totalReceivables.toLocaleString('en-IN')} · ${overdueDebtors.map((d) => d.clientName).slice(0, 3).join(', ')}`,
+            meta: `₹${totalReceivables.toLocaleString('en-IN')} · ${overdueDebtors.map((d) => d.clientName).slice(0, 3).join(', ')}${overdueDebtorsCount > 3 ? ` and ${overdueDebtorsCount - 3} more` : ''}`,
             action: 'View debtors',
             onClick: () => onNavigateTab('debtors'),
           },

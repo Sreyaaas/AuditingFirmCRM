@@ -116,13 +116,37 @@ export const applyBilling = (record: DebtorRecord, amount: number, key?: string)
   });
 };
 
+/**
+ * Takes `amount` off `field` without letting any month go below zero: first from the
+ * preferred month, then from the latest month backwards. A payment is recorded in the month
+ * it was received, which is often later than the invoice's month, so undoing it only in the
+ * invoice's month would silently lose the reversal.
+ */
+const reverseAcrossMonths = (record: DebtorRecord, field: 'billed' | 'received', amount: number, preferred?: string): DebtorRecord => {
+  let remaining = amount;
+  const months = [...record.months].sort((a, b) => a.month.localeCompare(b.month));
+  const order = [
+    ...months.filter((m) => m.month === preferred),
+    ...[...months].reverse().filter((m) => m.month !== preferred),
+  ].map((m) => m.month);
+  const next = new Map(months.map((m) => [m.month, { ...m }]));
+  for (const key of order) {
+    if (remaining <= 0) break;
+    const m = next.get(key)!;
+    const take = Math.min(m[field], remaining);
+    m[field] -= take;
+    remaining -= take;
+  }
+  return recalcDebtor({ ...record, months: months.map((m) => next.get(m.month)!) });
+};
+
 /** Adjusts `billed` by a signed delta (e.g., on invoice edit or delete). */
 export const adjustBilling = (record: DebtorRecord, delta: number, key?: string): DebtorRecord =>
-  applyBilling(record, delta, key);
+  delta < 0 ? reverseAcrossMonths(record, 'billed', -delta, key) : applyBilling(record, delta, key);
 
 /** Adjusts `received` by a signed delta (e.g., when reversing a deleted paid invoice). */
 export const adjustPayment = (record: DebtorRecord, delta: number, key?: string): DebtorRecord =>
-  applyPayment(record, delta, key);
+  delta < 0 ? reverseAcrossMonths(record, 'received', -delta, key) : applyPayment(record, delta, key);
 
 /**
  * Updates a debtor record so its closing/current balance equals `targetBalance`
@@ -335,3 +359,12 @@ export const autoAdvanceDebtorsToIST = (
   const changed = nextList.filter((r, i) => r !== records[i]);
   return { updated: nextList, changed, currentKey };
 };
+
+/**
+ * A draft invoice made with "Generate invoices" on a compliance page: status Pending and
+ * built from line items. Drafts are not yet in the client's balance.
+ * Invoices imported from the office Excel can also say "Pending", but there it means
+ * billed and unpaid — those are already in the balance, so they are not drafts.
+ */
+export const isDraftInvoice = (b: Pick<OfficeBillingEntry, 'billingStatus' | 'lineItems'>): boolean =>
+  b.billingStatus === 'Pending' && Array.isArray(b.lineItems) && b.lineItems.length > 0;

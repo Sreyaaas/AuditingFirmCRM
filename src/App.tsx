@@ -95,12 +95,15 @@ import {
   getStoredPreferences,
   getStoredWhatsAppTemplates,
   loadRemoteSettings,
+  loadSharedSetting,
+  saveSharedSetting,
   savePreferences,
   FIRM_ONEDRIVE_ROOT_URL,
   saveStoredFirmProfile,
   saveStoredWhatsAppTemplates,
 } from './services/firmConfigService';
-import {
+import { localIsoDate } from './utils/date';
+import { isDraftInvoice,
   adjustBilling,
   adjustPayment,
   applyBilling,
@@ -167,10 +170,12 @@ const readExcludedDebtorClients = (): Set<string> => {
   }
 };
 
-const writeExcludedDebtorClients = (set: Set<string>) => {
+const writeExcludedDebtorClients = (set: Set<string>, shareWithTeam = true) => {
   try {
     localStorage.setItem(EXCLUDED_DEBTOR_CLIENTS_KEY, JSON.stringify(Array.from(set)));
   } catch {}
+  // Only administrators can write shared settings; for staff this quietly does nothing.
+  if (shareWithTeam) saveSharedSetting(EXCLUDED_DEBTOR_CLIENTS_KEY, Array.from(set)).catch(() => {});
 };
 
 export function App() {
@@ -381,6 +386,8 @@ export function App() {
         loadRemoteSettings(),
         fetchMasterDataFromDb(),
       ]);
+      const sharedExcluded = await loadSharedSetting<string[]>(EXCLUDED_DEBTOR_CLIENTS_KEY);
+      if (Array.isArray(sharedExcluded)) writeExcludedDebtorClients(new Set(sharedExcluded), false);
       const debRollover = autoAdvanceDebtorsToIST(deb);
       const mdRollover = autoAdvanceMasterDataToIST(md);
 
@@ -730,7 +737,7 @@ export function App() {
     if (!item) return;
     setGstCompliance((prev) =>
       prev.map((i) =>
-        i.id === id ? { ...i, priorityLevel: 'filed', filingStatus: 'Filed', arnNumber: arn, filedDate: new Date().toISOString().slice(0, 10), daysRemaining: 0 } : i
+        i.id === id ? { ...i, priorityLevel: 'filed', filingStatus: 'Filed', arnNumber: arn, filedDate: localIsoDate(), daysRemaining: 0 } : i
       )
     );
     showToast(`${item.returnType} filed for ${item.clientName}`);
@@ -782,6 +789,33 @@ export function App() {
     return res;
   };
 
+  /** The ledger month a payment on this invoice was recorded in: its paid month if the account has it, else the latest month. */
+  const paymentMonthOf = (inv: OfficeBillingEntry, debtor: DebtorRecord): string => {
+    const paid = inv.paidDate?.slice(0, 7);
+    if (paid && debtor.months.some((m) => m.month === paid)) return paid;
+    return collectMonths([debtor]).pop() || currentMonthKey();
+  };
+
+  // ------------------------------------------------------- invoice numbering
+  /** Next free invoice number: the saved counter, or one past the highest number already used. */
+  const nextFreeInvoiceNumber = useMemo(() => {
+    const prefix = preferences.invoicePrefix || 'SA/';
+    const highest = billings.reduce((max, b) => {
+      const no = b.invoiceNumber || '';
+      if (!no.startsWith(prefix)) return max;
+      const m = /(\d+)$/.exec(no);
+      return m ? Math.max(max, parseInt(m[1], 10)) : max;
+    }, 0);
+    return Math.max(preferences.nextInvoiceNumber || 1, highest + 1);
+  }, [billings, preferences.invoicePrefix, preferences.nextInvoiceNumber]);
+  const invoicePreferences = useMemo(() => ({ ...preferences, nextInvoiceNumber: nextFreeInvoiceNumber }), [preferences, nextFreeInvoiceNumber]);
+  /** Moves the counter on. Saved for everyone only by administrators (settings are admin-only). */
+  const advanceInvoiceCounter = (next: number) => {
+    const nextPrefs = { ...preferences, nextInvoiceNumber: next };
+    setPreferences(nextPrefs);
+    if (isAdmin) savePreferences(nextPrefs).catch(() => {});
+  };
+
   // ------------------------------------------------------- clients & tasks
   const handleAddNewClient = async (newClient: Client, initialOutstanding = 0): Promise<Client | void> => {
     setClients((prev) => [newClient, ...prev]);
@@ -789,6 +823,7 @@ export function App() {
     addActivityLog('Client added', `${newClient.name} (${newClient.clientCode})`, newClient.name, 'Client');
     const res = await saveClientToDb(newClient);
     if (!res.success || res.error) {
+      setClients((prev) => prev.filter((c) => c.id !== newClient.id));
       showToast(`Client was not saved: ${res.error}`, true);
       return;
     }
@@ -942,9 +977,10 @@ export function App() {
     if (!isAdmin || ids.length === 0) return;
     const idSet = new Set(ids);
     const results = await Promise.all(ids.map((id) => deleteTaskFromDb(id)));
+    const deleted = new Set(ids.filter((_, i) => !results[i].error));
+    setMonthlyTasks((prev) => prev.filter((t) => !deleted.has(t.id)));
     const firstErr = results.find((r) => r.error);
-    if (firstErr?.error) return showToast(firstErr.error, true);
-    setMonthlyTasks((prev) => prev.filter((t) => !idSet.has(t.id)));
+    if (firstErr?.error) return showToast(`${deleted.size} of ${idSet.size} deleted. ${firstErr.error}`, true);
     showToast(`Deleted ${ids.length} task(s)`);
     addActivityLog('Tasks bulk deleted', `Removed ${ids.length} compliance task(s)`, undefined, 'Task');
   };
@@ -1087,9 +1123,9 @@ export function App() {
 
     // FIFO settlement across open invoices for this client so Invoices & Billing stays in sync
     const matchedClient = findClientForDebtor(clients, record);
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = localIsoDate();
     const openInvoices = billings
-      .filter((b) => billingMatchesParty(b, { debtor: record, client: matchedClient }) && invoiceBalanceDueOf(b) > 0)
+      .filter((b) => !isDraftInvoice(b) && billingMatchesParty(b, { debtor: record, client: matchedClient }) && invoiceBalanceDueOf(b) > 0)
       .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.serialNo || 0) - (b.serialNo || 0));
 
     let remaining = amount;
@@ -1139,9 +1175,13 @@ export function App() {
     bankAccount?: string
   ) => {
     if (!(amount > 0)) return;
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = localIsoDate();
     const due = invoiceBalanceDueOf(invoice);
     const appliedToInvoice = Math.min(amount, due);
+    // A draft (Pending) invoice was never added to the client's balance. Bill it now,
+    // otherwise the payment would reduce the balance without the matching bill.
+    const wasDraft = isDraftInvoice(invoice);
+    const draftTotal = wasDraft ? invoiceTotalOf(invoice) : 0;
     const nextReceived = invoicePaidOf(invoice) + appliedToInvoice;
     const nextDue = Math.max(0, due - appliedToInvoice);
 
@@ -1195,10 +1235,12 @@ export function App() {
             status: 'Cleared',
             agingBucket: '0-30 Days',
           };
+      if (draftTotal > 0) targetDebtor = applyBilling(targetDebtor, draftTotal, invoice.period || payMonth);
       targetDebtor = applyPayment(targetDebtor, amount, payMonth);
       setDebtors((prev) => [...prev, targetDebtor!]);
     } else {
       const ledgerMonth = collectMonths([targetDebtor]).pop() || payMonth;
+      if (draftTotal > 0) targetDebtor = applyBilling(targetDebtor, draftTotal, invoice.period || ledgerMonth);
       targetDebtor = applyPayment(targetDebtor, amount, ledgerMonth);
       setDebtors((prev) => prev.map((d) => (d.id === targetDebtor!.id ? targetDebtor! : d)));
     }
@@ -1225,9 +1267,9 @@ export function App() {
     items: Array<{ clientId?: string; clientName: string; filingType?: string; period?: string; estimatedFee?: number }>
   ) => {
     if (items.length === 0) return;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localIsoDate();
     const periodKey = today.slice(0, 7) || currentMonthKey();
-    let nextNum = preferences.nextInvoiceNumber || 1;
+    let nextNum = nextFreeInvoiceNumber;
     const prefix = preferences.invoicePrefix || 'SA/';
     const created: OfficeBillingEntry[] = [];
 
@@ -1284,9 +1326,7 @@ export function App() {
     }
     const firstErr = saveResults.find((x) => x.res.error)?.res;
     if (firstErr) reportSave(firstErr, 'Bulk invoices');
-    const nextPrefs = { ...preferences, nextInvoiceNumber: nextNum };
-    setPreferences(nextPrefs);
-    savePreferences(nextPrefs);
+    advanceInvoiceCounter(nextNum);
     showToast(`Created ${created.length} draft invoice(s) in Invoices & Billing`);
   };
 
@@ -1317,8 +1357,8 @@ export function App() {
     const prefix = preferences.invoicePrefix || 'SA/';
     let invoiceNumber =
       billingData.invoiceNumber ||
-      `${prefix}${String(preferences.nextInvoiceNumber).padStart(4, '0')}`;
-    const date = billingData.date || new Date().toISOString().slice(0, 10);
+      `${prefix}${String(nextFreeInvoiceNumber).padStart(4, '0')}`;
+    const date = billingData.date || localIsoDate();
     const period = date.slice(0, 7) || currentMonthKey();
 
     // Only update an existing invoice when editing by its ID (never overwrite another client's invoice on number collision)
@@ -1330,7 +1370,7 @@ export function App() {
       const maxExistingNum = billings.reduce((max, b) => {
         const m = /(\d+)$/.exec(b.invoiceNumber || '');
         return m ? Math.max(max, parseInt(m[1], 10)) : max;
-      }, preferences.nextInvoiceNumber - 1);
+      }, nextFreeInvoiceNumber - 1);
       invoiceNumber = `${prefix}${String(maxExistingNum + 1).padStart(4, '0')}`;
     }
 
@@ -1417,9 +1457,9 @@ export function App() {
       };
       setBillings((prev) => [savedEntry, ...prev]);
 
-      if (!billingData.invoiceNumber || billingData.invoiceNumber === `${preferences.invoicePrefix}${String(preferences.nextInvoiceNumber).padStart(4, '0')}`) {
-        handleSavePreferences({ ...preferences, nextInvoiceNumber: preferences.nextInvoiceNumber + 1 });
-      }
+      // Keep the counter one past the number just used.
+      const usedNum = Number(/(\d+)$/.exec(invoiceNumber)?.[1] || 0);
+      if (usedNum >= nextFreeInvoiceNumber) advanceInvoiceCounter(usedNum + 1);
       const spotSummary = spotPaid > 0 ? ` · ₹${spotPaid.toLocaleString('en-IN')} paid on spot` : '';
       showToast(`Invoice ${invoiceNumber} · ₹${totalAmount.toLocaleString('en-IN')} billed to ${billingData.clientName}${spotSummary}`);
       addActivityLog(
@@ -1460,7 +1500,7 @@ export function App() {
     ) {
       updatedDebtor = setDebtorBalance(updatedDebtor, billingData.previousOutstandingOverride, ledgerPeriod);
     }
-    if (existing && existing.billingStatus !== 'Pending') {
+    if (existing && !isDraftInvoice(existing)) {
       const billedDelta = totalAmount - invoiceTotalOf(existing);
       const paidDelta = billingData.spotPayment ? spotPaid - invoicePaidOf(existing) : 0;
       if (billedDelta !== 0) {
@@ -1533,11 +1573,13 @@ export function App() {
 
   const handleDeleteBilling = async (idOrInvoiceNo: string) => {
     const target = billings.find((b) => b.id === idOrInvoiceNo || b.invoiceNumber === idOrInvoiceNo);
+    const res = await deleteBillingFromDb(idOrInvoiceNo);
+    if (res.error) return showToast(`Invoice was not deleted: ${res.error}`, true);
     setBillings((prev) => prev.filter((b) => b.id !== idOrInvoiceNo && b.invoiceNumber !== idOrInvoiceNo));
     showToast('Invoice deleted');
     addActivityLog('Invoice deleted', `Invoice ${target?.invoiceNumber || idOrInvoiceNo} removed`, target?.clientName, 'Payment');
 
-    if (target && target.billingStatus !== 'Pending') {
+    if (target && !isDraftInvoice(target)) {
       const matchedDebtor = findDebtorForBilling(debtors, clients, {
         debtorId: target.debtorId,
         clientId: target.clientId,
@@ -1548,27 +1590,25 @@ export function App() {
         let updatedDebtor = adjustBilling(matchedDebtor, -invoiceTotalOf(target), revPeriod);
         const paid = invoicePaidOf(target);
         if (paid > 0) {
-          updatedDebtor = adjustPayment(updatedDebtor, -paid, revPeriod);
+          updatedDebtor = adjustPayment(updatedDebtor, -paid, paymentMonthOf(target, matchedDebtor));
         }
         setDebtors((prev) => prev.map((d) => (d.id === matchedDebtor.id ? updatedDebtor : d)));
-        saveDebtorToDb(updatedDebtor).catch(() => {});
+        reportSave(await saveDebtorToDb(updatedDebtor), 'Balance');
       }
     }
-
-    const res = await deleteBillingFromDb(idOrInvoiceNo);
-    reportSave(res, 'Invoice deletion');
   };
 
   const handleBulkDeleteBillings = async (keys: string[]) => {
     if (!isAdmin || keys.length === 0) return;
-    const keySet = new Set(keys);
+    const results = await Promise.all(keys.map((k) => deleteBillingFromDb(k)));
+    const keySet = new Set(keys.filter((_, i) => !results[i].error));
     const targets = billings.filter((b) => (b.id && keySet.has(b.id)) || (b.invoiceNumber && keySet.has(b.invoiceNumber)));
     setBillings((prev) => prev.filter((b) => !(b.id && keySet.has(b.id)) && !(b.invoiceNumber && keySet.has(b.invoiceNumber))));
 
     const workingDebtors = [...debtors];
     const touchedDebtors = new Map<string, DebtorRecord>();
     for (const target of targets) {
-      if (target.billingStatus === 'Pending') continue;
+      if (isDraftInvoice(target)) continue;
       const matched = findDebtorForBilling(workingDebtors, clients, {
         debtorId: target.debtorId,
         clientId: target.clientId,
@@ -1578,7 +1618,7 @@ export function App() {
         const revPeriod = target.period || collectMonths([matched]).pop() || currentMonthKey();
         let next = adjustBilling(matched, -invoiceTotalOf(target), revPeriod);
         const paid = invoicePaidOf(target);
-        if (paid > 0) next = adjustPayment(next, -paid, revPeriod);
+        if (paid > 0) next = adjustPayment(next, -paid, paymentMonthOf(target, matched));
         const idx = workingDebtors.findIndex((d) => d.id === matched.id);
         if (idx >= 0) workingDebtors[idx] = next;
         touchedDebtors.set(next.id, next);
@@ -1586,9 +1626,10 @@ export function App() {
     }
     if (touchedDebtors.size > 0) {
       setDebtors(workingDebtors);
-      await Promise.all(Array.from(touchedDebtors.values()).map((d) => saveDebtorToDb(d)));
+      const saves = await Promise.all(Array.from(touchedDebtors.values()).map((d) => saveDebtorToDb(d)));
+      const saveErr = saves.find((r) => r.error);
+      if (saveErr) reportSave(saveErr, 'Balance');
     }
-    const results = await Promise.all(keys.map((k) => deleteBillingFromDb(k)));
     const firstErr = results.find((r) => r.error);
     if (firstErr) reportSave(firstErr, 'Bulk invoice deletion');
     showToast(`Deleted ${targets.length} invoice(s)`);
@@ -1930,7 +1971,7 @@ export function App() {
                       docsReceived: false,
                       assignedStaffId: target.staffId,
                       taxPayable: target.taxPayable || undefined,
-                      lastUpdated: new Date().toISOString().slice(0, 10),
+                      lastUpdated: localIsoDate(),
                     });
                   };
 
@@ -2276,7 +2317,7 @@ export function App() {
                   staffList={staffList}
                   selectedStaffId={selectedStaffId}
                   clients={clients}
-                  preferences={preferences}
+                  preferences={invoicePreferences}
                   firmProfile={firmProfile}
                   canEdit={canEditFees}
                   canImport={isAdmin}
@@ -2540,7 +2581,7 @@ export function App() {
         staffList={staffList}
         entityTypes={practiceConfigs.entity_types}
         onAddClient={handleAddNewClient}
-        preferences={preferences}
+        preferences={invoicePreferences}
         firmProfile={firmProfile}
         onRecordBilling={handleRecordBilling}
       />
