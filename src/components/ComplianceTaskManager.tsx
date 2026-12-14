@@ -45,6 +45,8 @@ interface ComplianceTaskManagerProps {
     includeGstr3b: boolean;
     includeTds: boolean;
   }) => Promise<number> | number;
+  /** Names of the clients Generate Month Tasks will use for a period (Master Data lists). */
+  getGenerateTargets?: (period: string) => { gst: string[]; tds: string[] };
   /** Admin-only: clears untouched auto-generated tasks (`task-gen-*`) for a period. */
   onClearGeneratedTasks?: (period: string) => Promise<number> | number;
   dueDayConfig?: { gstr1: number; gstr3b: number; tds: number };
@@ -80,6 +82,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   onAddNewTask,
   onBulkGenerateInvoices,
   onGenerateMonthTasks,
+  getGenerateTargets,
   onClearGeneratedTasks,
   dueDayConfig = { gstr1: 11, gstr3b: 20, tds: 7 },
 }) => {
@@ -795,7 +798,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
           isOpen={isGenerateOpen}
           onClose={() => setIsGenerateOpen(false)}
           title="Generate Monthly Compliance Tasks"
-          description="Automatically create tasks from active Master Data clients using your statutory due-date rules."
+          description="Creates tasks only for clients on the Monthly GST (and TDS) lists in Master Data, using your due-date rules."
           size="md"
           footer={
             <>
@@ -880,6 +883,35 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                 <span className="num text-xs text-fg-subtle">Due {dueDayConfig.tds}th</span>
               </label>
             </div>
+
+            {getGenerateTargets && (() => {
+              const t = getGenerateTargets(genPeriod);
+              const showGst = genGstr1 || genGstr3b;
+              return (
+                <div className="space-y-1.5 text-sm">
+                  {showGst && (
+                    <details className="rounded-md border border-line px-3 py-2">
+                      <summary className="cursor-pointer text-fg">
+                        GST returns for <span className="num font-semibold">{t.gst.length}</span> clients on the Monthly GST list
+                      </summary>
+                      <div className="mt-2 max-h-40 overflow-y-auto text-xs text-fg-muted leading-relaxed">
+                        {t.gst.length ? t.gst.join(', ') : 'No clients on the Monthly GST list in Master Data for this month.'}
+                      </div>
+                    </details>
+                  )}
+                  {genTds && (
+                    <details className="rounded-md border border-line px-3 py-2">
+                      <summary className="cursor-pointer text-fg">
+                        TDS for <span className="num font-semibold">{t.tds.length}</span> clients on the TDS list
+                      </summary>
+                      <div className="mt-2 max-h-40 overflow-y-auto text-xs text-fg-muted leading-relaxed">
+                        {t.tds.length ? t.tds.join(', ') : 'No clients on the TDS list in Master Data for this month.'}
+                      </div>
+                    </details>
+                  )}
+                </div>
+              );
+            })()}
 
             <p className="text-xs text-fg-subtle">
               Existing tasks for the same client, return type, and period are automatically skipped. Due-date days can be changed anytime in <strong>Settings → Preferences</strong>.

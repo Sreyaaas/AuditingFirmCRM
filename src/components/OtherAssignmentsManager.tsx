@@ -10,15 +10,18 @@ import {
   Clock,
   AlertCircle,
   FileText,
+  Pencil,
 } from 'lucide-react';
-import { MonthlyTask, StaffMember, FilingStatus } from '../types/crm';
+import { Client, MonthlyTask, StaffMember, FilingStatus } from '../types/crm';
 import {
   Avatar,
   Badge,
   Button,
   ConfirmDialog,
   EmptyState,
+  Field,
   IconButton,
+  Input,
   Menu,
   Metric,
   MetricGrid,
@@ -28,6 +31,8 @@ import {
   Select,
   TableCard,
   Tabs,
+  Textarea,
+  Modal,
   cn,
   formatDate,
   formatINR,
@@ -45,6 +50,9 @@ export interface OtherAssignmentsManagerProps {
   onOpenWhatsApp: (task: MonthlyTask) => void;
   onSelectClient: (clientId: string) => void;
   onNewAssignment?: () => void;
+  /** Saves edits to an assignment. Shows the Edit button when given. */
+  onEditAssignment?: (task: MonthlyTask) => void | Promise<void>;
+  clients?: Client[];
 }
 
 const ASSIGNMENT_STATUSES: FilingStatus[] = [
@@ -71,7 +79,10 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
   onOpenWhatsApp,
   onSelectClient,
   onNewAssignment,
+  onEditAssignment,
+  clients = [],
 }) => {
+  const [editing, setEditing] = useState<MonthlyTask | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [fyFilter, setFyFilter] = useState<string>('all');
   const [staffFilterState, setStaffFilterState] = useState<string>(selectedStaffId || 'all');
@@ -435,6 +446,15 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
                           onClick={() => onOpenWhatsApp(task)}
                           className="text-fg-subtle hover:text-success"
                         />
+                        {onEditAssignment && (
+                          <IconButton
+                            icon={Pencil}
+                            label="Edit assignment"
+                            size="sm"
+                            onClick={() => setEditing(task)}
+                            className="text-fg-subtle hover:text-fg"
+                          />
+                        )}
                         {isAdmin && onDelete && (
                           <IconButton
                             icon={Trash2}
@@ -454,6 +474,19 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
         </table>
       </TableCard>
 
+      {editing && onEditAssignment && (
+        <EditAssignmentModal
+          task={editing}
+          clients={clients}
+          staffList={staffList}
+          onClose={() => setEditing(null)}
+          onSave={async (updated) => {
+            await onEditAssignment(updated);
+            setEditing(null);
+          }}
+        />
+      )}
+
       {/* Delete Confirmation */}
       {confirmDelete && (
         <ConfirmDialog
@@ -470,5 +503,119 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
         />
       )}
     </div>
+  );
+};
+
+/** Edit dialog for one assignment. Mounted only while open, so its state starts fresh each time. */
+const EditAssignmentModal: React.FC<{
+  task: MonthlyTask;
+  clients: Client[];
+  staffList: StaffMember[];
+  onClose: () => void;
+  onSave: (task: MonthlyTask) => void | Promise<void>;
+}> = ({ task, clients, staffList, onClose, onSave }) => {
+  const [title, setTitle] = useState(task.assignmentTitle || task.filingType || '');
+  const [clientId, setClientId] = useState(task.clientId || '');
+  const [staffId, setStaffId] = useState(task.assignedStaffId || '');
+  const [dueDate, setDueDate] = useState(task.dueDate || '');
+  const [fy, setFy] = useState(task.financialYear || '');
+  const [fee, setFee] = useState(task.estimatedFee ? String(task.estimatedFee) : '');
+  const [notes, setNotes] = useState(task.notes || '');
+  const [saving, setSaving] = useState(false);
+
+  const clientKnown = clients.some((c) => c.id === clientId);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !dueDate) return;
+    const client = clients.find((c) => c.id === clientId);
+    setSaving(true);
+    try {
+      await onSave({
+        ...task,
+        assignmentTitle: title.trim(),
+        clientId: client ? client.id : task.clientId,
+        clientName: client ? client.name : task.clientName,
+        tradeName: client ? client.tradeName || client.name : task.tradeName,
+        gstin: client ? client.gstin || '' : task.gstin,
+        phone: client ? client.phone || '' : task.phone,
+        assignedStaffId: staffId,
+        dueDate,
+        financialYear: fy || undefined,
+        estimatedFee: Number(fee.replace(/,/g, '')) || 0,
+        notes: notes.trim() || undefined,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title="Edit assignment"
+      description={task.tradeName}
+      size="md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form="edit-assignment-form" disabled={saving}>
+            {saving ? 'Saving…' : 'Save Changes'}
+          </Button>
+        </>
+      }
+    >
+      <form id="edit-assignment-form" onSubmit={submit} className="space-y-4">
+        <Field label="Assignment" required>
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} required autoFocus />
+        </Field>
+        <Field label="Client">
+          <Select value={clientKnown ? clientId : ''} onChange={(e) => setClientId(e.target.value)}>
+            {!clientKnown && <option value="">{task.tradeName || task.clientName}</option>}
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.tradeName || c.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Field label="Owner">
+            <Select value={staffId} onChange={(e) => setStaffId(e.target.value)}>
+              <option value="">Unassigned</option>
+              {staffList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Due date" required>
+            <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} required className="num" />
+          </Field>
+          <Field label="Financial year">
+            <Select value={fy} onChange={(e) => setFy(e.target.value)}>
+              <option value="">—</option>
+              {FINANCIAL_YEARS.filter((y) => y !== 'all')
+                .concat(fy && !FINANCIAL_YEARS.includes(fy) ? [fy] : [])
+                .map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+            </Select>
+          </Field>
+          <Field label="Estimated fee (₹)">
+            <Input inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value.replace(/[^0-9.,]/g, ''))} className="num" />
+          </Field>
+        </div>
+        <Field label="Notes">
+          <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} />
+        </Field>
+      </form>
+    </Modal>
   );
 };

@@ -41,6 +41,7 @@ import {
   fetchTasksFromDb,
   saveTaskToDb,
   updateTaskStatusInDb,
+  updateTaskInDb,
   fetchProfilesFromDb,
   updateProfileInDb,
   updateClientInDb,
@@ -699,10 +700,36 @@ export function App() {
     setMonthlyTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: newStatus, arnNumber, lastUpdated: new Date().toISOString() } : t)));
     showToast(`${task.tradeName}: ${newStatus}`);
     addActivityLog(`Status set to ${newStatus}`, `${task.filingType} for ${task.period}${arnNumber && newStatus === 'Filed' ? ` · ARN ${arnNumber}` : ''}`, task.clientName, 'Filing');
-    reportSave(await updateTaskStatusInDb(taskId, newStatus, arnNumber), 'Status change');
+    const res = await updateTaskStatusInDb(taskId, newStatus, arnNumber);
+    if (res.error) {
+      // Not saved: put the old status back so the screen never shows something the database lacks.
+      setMonthlyTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: task.status, arnNumber: task.arnNumber } : t)));
+    }
+    reportSave(res, 'Status change');
   };
 
-  const handleUpdateITRStatus = async (id: string, newStatus: ITRStatus, ackNo?: string) => {
+  const handleEditTask = async (updated: MonthlyTask) => {
+    const before = monthlyTasks.find((t) => t.id === updated.id);
+    if (!before) return;
+    const daysRemaining = (() => {
+      const [y, m, d] = updated.dueDate.split('-').map(Number);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      return Math.round((new Date(y, (m || 1) - 1, d || 1).getTime() - today.getTime()) / 86400000);
+    })();
+    const next: MonthlyTask = { ...updated, daysRemaining, lastUpdated: new Date().toISOString() };
+    setMonthlyTasks((prev) => prev.map((t) => (t.id === next.id ? next : t)));
+    const res = await updateTaskInDb(next);
+    if (res.error) {
+      setMonthlyTasks((prev) => prev.map((t) => (t.id === before.id ? before : t)));
+      reportSave(res, 'Assignment');
+      return;
+    }
+    showToast(`${next.assignmentTitle || next.filingType} updated`);
+    addActivityLog('Assignment edited', `${next.assignmentTitle || next.filingType} · due ${next.dueDate}`, next.clientName, 'Task');
+  };
+
+    const handleUpdateITRStatus = async (id: string, newStatus: ITRStatus, ackNo?: string) => {
     const task = monthlyTasks.find((t) => t.id === id);
     if (task) {
       let filingStatus: FilingStatus = 'In Progress';
@@ -1967,10 +1994,25 @@ export function App() {
                   gstr3b: preferences.gstr3bDueDay ?? 20,
                   tds: preferences.tdsDueDay ?? 7,
                 }}
+                getGenerateTargets={(period) => {
+                  const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+                  const [mon, yr] = period.split(/\s+/);
+                  const idx = MONTHS.indexOf((mon || '').slice(0, 3).toLowerCase());
+                  const key = idx >= 0 && yr ? `${yr}-${String(idx + 1).padStart(2, '0')}` : currentMonthKey();
+                  const names = (cat: MasterDataCategory) =>
+                    Array.from(
+                      new Map(
+                        masterData
+                          .filter((r) => r.category === cat && isVisibleInPeriod(r, key))
+                          .map((r) => [r.clientName.trim().toLowerCase(), r.clientName.trim()])
+                      ).values()
+                    ).sort((a, b) => a.localeCompare(b));
+                  return { gst: names('monthly-gst'), tds: names('quarterly-tds') };
+                }}
                 onGenerateMonthTasks={async ({ period, includeGstr1, includeGstr3b, includeTds }) => {
                   const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
                   const [monName, yrStr] = period.split(/\s+/);
-                  const mIdx = MONTH_SHORT.findIndex((m) => m.toLowerCase() === (monName || '').toLowerCase());
+                  const mIdx = MONTH_SHORT.findIndex((m) => m.toLowerCase() === (monName || '').slice(0, 3).toLowerCase());
                   const periodKey =
                     mIdx >= 0 && yrStr ? `${yrStr}-${String(mIdx + 1).padStart(2, '0')}` : currentMonthKey();
                   const dueMonthKey = nextMonthKey(periodKey);
@@ -1988,7 +2030,7 @@ export function App() {
                   const gstr3bDue = dueIso(preferences.gstr3bDueDay ?? 20);
                   const tdsDue = dueIso(preferences.tdsDueDay ?? 7);
 
-                  // Active Monthly GST clients (Master Data + recurring GST clients from Directory)
+                  // Active Monthly GST clients from Master Data
                   const mdGst = masterData.filter((r) => r.category === 'monthly-gst' && isVisibleInPeriod(r, periodKey));
                   const gstTargets: { name: string; clientId: string; gstin: string; phone: string; staffId: string; taxPayable: number }[] = [];
                   const seenGst = new Set<string>();
@@ -2010,20 +2052,8 @@ export function App() {
                       taxPayable: vals.taxPayable || 0,
                     });
                   }
-                  for (const c of clients) {
-                    if (!c.isRecurringGST) continue;
-                    const key = (c.tradeName || c.name).trim().toLowerCase();
-                    if (seenGst.has(key)) continue;
-                    seenGst.add(key);
-                    gstTargets.push({
-                      name: c.tradeName || c.name,
-                      clientId: c.id,
-                      gstin: c.gstin || '',
-                      phone: c.phone || '',
-                      staffId: c.assignedStaffId || staffList[0]?.id || '',
-                      taxPayable: 0,
-                    });
-                  }
+                  // Only the Monthly GST list in Master Data (what the Monthly GST tab shows) is used.
+                  // The directory's "Monthly GST" flag is not, since it was ticked by default on new clients.
 
                   const existingKeys = new Set(
                     monthlyTasks.map((t) => `${t.clientName.trim().toLowerCase()}::${t.filingType}::${t.period}`)
@@ -2067,8 +2097,8 @@ export function App() {
                   }
                   if (includeTds) {
                     const mdTds = masterData.filter((r) => r.category === 'quarterly-tds' && isVisibleInPeriod(r, periodKey));
-                    const tdsSource = mdTds.length > 0
-                      ? mdTds.map((r) => {
+                    // Only clients on the TDS list in Master Data; never every GST client.
+                    const tdsSource = mdTds.map((r) => {
                           const matched = clients.find(
                             (c) => c.tradeName.toLowerCase() === r.clientName.trim().toLowerCase()
                           );
@@ -2080,8 +2110,7 @@ export function App() {
                             staffId: matched?.assignedStaffId || staffList[0]?.id || '',
                             taxPayable: getValuesForPeriod(r, periodKey).taxPayable || 0,
                           };
-                        })
-                      : gstTargets;
+                        });
                     for (const t of tdsSource) enqueue(t, 'TDS Payment', tdsDue);
                   }
 
@@ -2191,6 +2220,8 @@ export function App() {
                 onOpenWhatsApp={(task) => openWhatsApp({ task })}
                 onSelectClient={handleSelectClient}
                 onNewAssignment={() => handleOpenNewTaskWithService('other', undefined, true)}
+                onEditAssignment={handleEditTask}
+                clients={activeClients}
               />
             )}
 

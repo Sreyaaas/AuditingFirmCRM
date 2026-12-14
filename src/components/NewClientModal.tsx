@@ -49,7 +49,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
   const [city, setCity] = useState(activeClient ? activeClient.city : 'Kochi');
   const [monthlyAuditFee, setMonthlyAuditFee] = useState<number>(activeClient ? activeClient.monthlyAuditFee : 3000);
   const [assignedStaffId, setAssignedStaffId] = useState(activeClient ? activeClient.assignedStaffId : (staffList[0]?.id || 'staff-ameen'));
-  const [isRecurringGST, setIsRecurringGST] = useState<boolean>(activeClient ? activeClient.isRecurringGST : true);
+  const [isRecurringGST, setIsRecurringGST] = useState<boolean>(activeClient ? activeClient.isRecurringGST : false);
   const [isRecurringStatutory, setIsRecurringStatutory] = useState<boolean>(activeClient ? activeClient.isRecurringStatutory : false);
   const [oneDriveFolderUrl, setOneDriveFolderUrl] = useState<string>(activeClient ? activeClient.oneDriveFolderUrl : FIRM_ONEDRIVE_ROOT_URL);
   const [status, setStatus] = useState<'Active' | 'Archived' | 'On Hold'>(activeClient ? activeClient.status : 'Active');
@@ -109,7 +109,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
       setCity('Kochi');
       setMonthlyAuditFee(3000);
       setAssignedStaffId(staffList[0]?.id || 'staff-ameen');
-      setIsRecurringGST(true);
+      setIsRecurringGST(false);
       setIsRecurringStatutory(false);
       setOneDriveFolderUrl(FIRM_ONEDRIVE_ROOT_URL);
       setStatus('Active');

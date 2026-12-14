@@ -207,6 +207,13 @@ Dropdown lists remain in `practice_configs`.
 * **Invoice "Due" matches Debtors.** The Due line under an invoice is for that invoice's own fee; the carried outstanding is shown as "incl. … outstanding". Any payment (Debtors → Receive, Invoices → Receive Payment, or spot) larger than one invoice settles the client's other open invoices oldest first (`settleOpenInvoices` in `App.tsx`).
 * **Editing an invoice's date to another month** moves its bill to the new month in Debtors instead of adjusting the old month.
 
+## 6f. Other assignments and monthly task generation (14 Dec 2026)
+
+* **"Completed" / "Under Review" now save.** The original `tasks_status_check` only allowed Docs Pending, In Progress, Draft Ready, Filed and Overdue, so these two statuses were rejected by the database and the old status came back on the next reload. Migration `012_task_statuses.sql` replaces the rule with one that allows every status the app uses (no rows changed). `updateTaskStatusInDb` now returns the database error; the screen puts the old status back and shows "Status change was not saved".
+* **Edit assignment.** Other Assignments has an Edit button (pencil) per row: title, client, owner, due date, financial year, estimated fee and notes. Saved with the new `updateTaskInDb` (an update, never a new row).
+* **Generate Month Tasks uses only Master Data lists.** GST tasks are created only for clients on the Monthly GST list in Master Data (what the Monthly GST tab shows); the Clients directory "Monthly GST" flag is no longer used, because the New Client form ticked it by default and nearly every client had it. TDS tasks use only the TDS list and no longer fall back to all GST clients. The dialog lists the clients before generating.
+* **New clients are not Monthly GST by default.** The New Client form now starts with Monthly GST unticked, and a client auto-created from a task is no longer flagged Monthly GST. Existing clients keep their current flag (it no longer affects task generation).
+
 ## 7. Known gaps / next steps
 * Bulk delete, and undo for deletes (use Archive when in doubt).
 * `src/utils/whatsapp.ts`: only `sendToGroup` is used; the other helpers are unused.

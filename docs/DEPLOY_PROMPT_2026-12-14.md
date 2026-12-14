@@ -65,7 +65,7 @@ STEP 3 — Verify the migration with the Supabase MCP (read-only queries):
 
 STEP 4 — Commit and push to main (this triggers the Vercel production deploy):
   git add src/types/crm.ts src/services/dbSyncService.ts src/App.tsx src/components/InvoiceGeneratorModal.tsx src/components/InvoicesManager.tsx docs/CHANGES.md supabase/migrations/011_billing_previous_outstanding.sql docs/DEPLOY_PROMPT_2026-12-14.md
-  git commit -m "fix(invoices,debtors): carry previous outstanding on invoices, find outstanding when billing from Debtors, book receipts in the open month"
+  git commit -m "fix(invoices,debtors): carry outstanding on invoices, record spot payments and advances in Debtors, keep Invoices and Debtors in sync"
   git push origin main
 Do not add any other files (never .env, .env.test, or anything with keys). Do not force-push.
 

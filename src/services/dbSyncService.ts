@@ -680,7 +680,8 @@ export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolea
             gstin: task.gstin || '',
             phone: task.phone || '',
             assigned_staff_id: staffUuid,
-            is_recurring_gst: true,
+            // A client auto-created from a task is not assumed to be a monthly GST client.
+            is_recurring_gst: false,
             status: 'Active',
           })
           .select('id')
@@ -725,6 +726,51 @@ export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolea
   }
 };
 
+/** Saves edits to an existing task (title, client, staff, dates, fee, notes). Never inserts. */
+export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: boolean; error?: string }> => {
+  try {
+    const local = localStorage.getItem(TASKS_LOCAL_KEY);
+    if (local) {
+      const parsed: MonthlyTask[] = JSON.parse(local);
+      localStorage.setItem(TASKS_LOCAL_KEY, JSON.stringify(parsed.map((t) => (t.id === task.id ? task : t))));
+    }
+    if (!isSupabaseConfigured() || !isUuid(task.id)) return { success: true };
+
+    let clientUuid: string | null = isUuid(task.clientId) ? task.clientId : null;
+    if (!clientUuid && (task.tradeName || task.clientName)) {
+      const lookupName = (task.tradeName || task.clientName).trim();
+      const { data: matchedClient } = await supabase
+        .from('clients')
+        .select('id')
+        .or(`trade_name.ilike.${lookupName},name.ilike.${lookupName}`)
+        .limit(1)
+        .maybeSingle();
+      if (matchedClient?.id) clientUuid = matchedClient.id;
+    }
+
+    const { error } = await supabase
+      .from('tasks')
+      .update({
+        client_id: clientUuid,
+        filing_type: task.filingType,
+        period: task.period,
+        assigned_staff_id: ensureUuid(task.assignedStaffId, 'staff'),
+        status: task.status,
+        due_date: task.dueDate,
+        phone: task.phone || null,
+        financial_year: task.financialYear || null,
+        assignment_title: task.assignmentTitle || null,
+        estimated_fee: task.estimatedFee || 0,
+        notes: task.notes || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', task.id);
+    return error ? { success: false, error: error.message } : { success: true };
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+};
+
 export const updateTaskStatusInDb = async (
   taskId: string, 
   newStatus: FilingStatus, 
@@ -753,6 +799,7 @@ export const updateTaskStatusInDb = async (
       const { error } = await supabase.from('tasks').update(updates).eq('id', taskId);
       if (error) {
         console.warn('Supabase task status update notice:', error.message);
+        return { success: false, error: error.message };
       }
     }
 
