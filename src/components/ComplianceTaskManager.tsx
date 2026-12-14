@@ -12,7 +12,7 @@ import {
   ReceiptText
 } from 'lucide-react';
 import { MonthlyTask, StaffMember, FilingStatus } from '../types/crm';
-import { Trash2 } from 'lucide-react';
+import { Trash2, Pencil } from 'lucide-react';
 import { Avatar, Badge, Button, ConfirmDialog, EmptyState, Field, IconButton, Input, Menu, Modal, PageHeader, Pagination, SearchInput, Select, TableCard, Tabs, Tone, cn, nameInitials, type SectionId } from './ui';
 import { useResponsivePageSize } from '../hooks/useResponsivePageSize';
 
@@ -32,6 +32,7 @@ interface ComplianceTaskManagerProps {
   onUpdateStatus: (taskId: string, newStatus: FilingStatus, arn?: string) => void;
   /** Administrators only. */
   onDelete?: (taskId: string) => void;
+  onEditTask?: (task: MonthlyTask) => Promise<void> | void;
   onBulkDelete?: (taskIds: string[]) => Promise<void> | void;
   /** Unfiled tasks due within this many days are highlighted. */
   dueSoonDays?: number;
@@ -78,6 +79,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   onOpenWhatsApp,
   onSelectClient,
   onDelete,
+  onEditTask,
   onBulkDelete,
   onAddNewTask,
   onBulkGenerateInvoices,
@@ -87,6 +89,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
   dueDayConfig = { gstr1: 11, gstr3b: 20, tds: 7 },
 }) => {
   const [confirmDelete, setConfirmDelete] = useState<MonthlyTask | null>(null);
+  const [editGroup, setEditGroup] = useState<MonthlyTask[] | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [internalServiceTab, setInternalServiceTab] = useState<string>('All');
 
@@ -708,6 +711,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                           {isAllFiled ? 'Receipt' : 'WhatsApp'}
                         </Button>
                         <IconButton icon={ArrowUpRight} label="View client account" size="sm" onClick={() => onSelectClient(task.clientId)} />
+                        {onEditTask && <IconButton icon={Pencil} label="Edit task" size="sm" onClick={() => setEditGroup(group.tasks)} />}
                         {onDelete && <IconButton icon={Trash2} label="Delete task" size="sm" className="hover:text-danger" onClick={() => setConfirmDelete(task)} />}
                       </div>
                     </td>
@@ -750,6 +754,10 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
           </Field>
         </form>
       </Modal>
+
+      {editGroup && onEditTask && (
+        <EditTaskGroupModal tasks={editGroup} staffList={staffList} onClose={() => setEditGroup(null)} onSave={onEditTask} />
+      )}
 
       <ConfirmDialog
         isOpen={!!confirmDelete}
@@ -920,5 +928,97 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
         </Modal>
       )}
     </div>
+  );
+};
+
+/** Edit one client's returns for a period: owner and notes for all, due date and ARN per return. */
+const EditTaskGroupModal: React.FC<{
+  tasks: MonthlyTask[];
+  staffList: StaffMember[];
+  onClose: () => void;
+  onSave: (task: MonthlyTask) => Promise<void> | void;
+}> = ({ tasks, staffList, onClose, onSave }) => {
+  const first = tasks[0];
+  const [staffId, setStaffId] = useState(first.assignedStaffId || '');
+  const [notes, setNotes] = useState(first.notes || '');
+  const [rows, setRows] = useState(tasks.map((t) => ({ id: t.id, dueDate: t.dueDate || '', arn: t.arnNumber || '' })));
+  const [saving, setSaving] = useState(false);
+
+  const setRow = (id: string, patch: Partial<{ dueDate: string; arn: string }>) =>
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      for (const t of tasks) {
+        const r = rows.find((x) => x.id === t.id)!;
+        const next: MonthlyTask = {
+          ...t,
+          assignedStaffId: staffId,
+          notes: notes.trim() || undefined,
+          dueDate: r.dueDate || t.dueDate,
+          arnNumber: r.arn.trim() || undefined,
+        };
+        const changed =
+          next.assignedStaffId !== t.assignedStaffId ||
+          (next.notes || '') !== (t.notes || '') ||
+          next.dueDate !== t.dueDate ||
+          (next.arnNumber || '') !== (t.arnNumber || '');
+        if (changed) await onSave(next);
+      }
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title="Edit task"
+      description={`${first.tradeName} · ${first.period}`}
+      size="md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form="edit-compliance-task-form" disabled={saving}>
+            {saving ? 'Saving…' : 'Save Changes'}
+          </Button>
+        </>
+      }
+    >
+      <form id="edit-compliance-task-form" onSubmit={submit} className="space-y-4">
+        <Field label="Owner">
+          <Select value={staffId} onChange={(e) => setStaffId(e.target.value)}>
+            <option value="">Unassigned</option>
+            {staffList.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {tasks.map((t) => {
+          const r = rows.find((x) => x.id === t.id)!;
+          return (
+            <div key={t.id} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label={`${t.filingType} due date`} required>
+                <Input type="date" value={r.dueDate} onChange={(e) => setRow(t.id, { dueDate: e.target.value })} required className="num" />
+              </Field>
+              <Field label={`${t.filingType} ARN`}>
+                <Input value={r.arn} onChange={(e) => setRow(t.id, { arn: e.target.value.toUpperCase() })} className="font-mono" />
+              </Field>
+            </div>
+          );
+        })}
+        <Field label="Notes">
+          <Input value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </Field>
+      </form>
+    </Modal>
   );
 };

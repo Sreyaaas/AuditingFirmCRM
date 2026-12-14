@@ -727,6 +727,9 @@ export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolea
 };
 
 /** Saves edits to an existing task (title, client, staff, dates, fee, notes). Never inserts. */
+const NOT_SAVED_YET = 'This item is still being saved. Wait a moment, refresh the page and try again.';
+const NO_ROW_UPDATED = 'Nothing was changed in the database (the item may have been deleted, or you may not have permission). Refresh the page.';
+
 export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: boolean; error?: string }> => {
   try {
     const local = localStorage.getItem(TASKS_LOCAL_KEY);
@@ -734,7 +737,8 @@ export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: bool
       const parsed: MonthlyTask[] = JSON.parse(local);
       localStorage.setItem(TASKS_LOCAL_KEY, JSON.stringify(parsed.map((t) => (t.id === task.id ? task : t))));
     }
-    if (!isSupabaseConfigured() || !isUuid(task.id)) return { success: true };
+    if (!isSupabaseConfigured()) return { success: true };
+    if (!isUuid(task.id)) return { success: false, error: NOT_SAVED_YET };
 
     let clientUuid: string | null = isUuid(task.clientId) ? task.clientId : null;
     if (!clientUuid && (task.tradeName || task.clientName)) {
@@ -748,7 +752,7 @@ export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: bool
       if (matchedClient?.id) clientUuid = matchedClient.id;
     }
 
-    const { error } = await supabase
+    const { data: updatedRows, error } = await supabase
       .from('tasks')
       .update({
         client_id: clientUuid,
@@ -762,10 +766,14 @@ export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: bool
         assignment_title: task.assignmentTitle || null,
         estimated_fee: task.estimatedFee || 0,
         notes: task.notes || null,
+        arn_number: task.arnNumber || null,
+        tax_payable: task.taxPayable || 0,
         updated_at: new Date().toISOString(),
       })
-      .eq('id', task.id);
-    return error ? { success: false, error: error.message } : { success: true };
+      .eq('id', task.id)
+      .select('id');
+    if (error) return { success: false, error: error.message };
+    return updatedRows && updatedRows.length > 0 ? { success: true } : { success: false, error: NO_ROW_UPDATED };
   } catch (err: any) {
     return { success: false, error: err.message };
   }
@@ -789,18 +797,17 @@ export const updateTaskStatusInDb = async (
       localStorage.setItem(TASKS_LOCAL_KEY, JSON.stringify(updated));
     }
 
-    if (isSupabaseConfigured() && isUuid(taskId)) {
+    if (isSupabaseConfigured()) {
+      if (!isUuid(taskId)) return { success: false, error: NOT_SAVED_YET };
       const updates: Record<string, any> = {
         status: newStatus,
         updated_at: new Date().toISOString()
       };
       if (arnNumber) updates.arn_number = arnNumber;
 
-      const { error } = await supabase.from('tasks').update(updates).eq('id', taskId);
-      if (error) {
-        console.warn('Supabase task status update notice:', error.message);
-        return { success: false, error: error.message };
-      }
+      const { data: rows, error } = await supabase.from('tasks').update(updates).eq('id', taskId).select('id');
+      if (error) return { success: false, error: error.message };
+      if (!rows || rows.length === 0) return { success: false, error: NO_ROW_UPDATED };
     }
 
     return { success: true };
@@ -898,6 +905,36 @@ export const saveItrFilingToDb = async (itr: ITRFiling): Promise<{ success: bool
   }
 };
 
+export const updateItrFilingInDb = async (itr: ITRFiling): Promise<{ success: boolean; error?: string }> => {
+  try {
+    const local = localStorage.getItem('shameer_crm_itr_filings_v2');
+    if (local) {
+      const parsed: ITRFiling[] = JSON.parse(local);
+      localStorage.setItem('shameer_crm_itr_filings_v2', JSON.stringify(parsed.map((i) => (i.id === itr.id ? itr : i))));
+    }
+    if (!isSupabaseConfigured()) return { success: true };
+    if (!isUuid(itr.id)) return { success: false, error: NOT_SAVED_YET };
+    const { data: rows, error } = await supabase
+      .from('itr_filings')
+      .update({
+        itr_form: itr.itrForm,
+        assigned_staff_id: ensureUuid(itr.assignedStaffId, 'staff'),
+        due_date: itr.dueDate,
+        regime: itr.regime,
+        tax_liability_or_refund: itr.taxLiabilityOrRefund || 0,
+        acknowledgment_no: itr.acknowledgmentNo || null,
+        phone: itr.phone || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', itr.id)
+      .select('id');
+    if (error) return { success: false, error: error.message };
+    return rows && rows.length > 0 ? { success: true } : { success: false, error: NO_ROW_UPDATED };
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+};
+
 export const updateItrFilingStatusInDb = async (
   id: string,
   newStatus: ITRStatus,
@@ -916,17 +953,17 @@ export const updateItrFilingStatusInDb = async (
       localStorage.setItem('shameer_crm_itr_filings_v2', JSON.stringify(updated));
     }
 
-    if (isSupabaseConfigured() && isUuid(id)) {
+    if (isSupabaseConfigured()) {
+      if (!isUuid(id)) return { success: false, error: NOT_SAVED_YET };
       const updates: Record<string, any> = {
         status: newStatus,
         updated_at: new Date().toISOString()
       };
       if (ackNo) updates.acknowledgment_no = ackNo;
 
-      const { error } = await supabase.from('itr_filings').update(updates).eq('id', id);
-      if (error) {
-        console.warn('Supabase ITR status update notice:', error.message);
-      }
+      const { data: rows, error } = await supabase.from('itr_filings').update(updates).eq('id', id).select('id');
+      if (error) return { success: false, error: error.message };
+      if (!rows || rows.length === 0) return { success: false, error: NO_ROW_UPDATED };
     }
 
     return { success: true };
@@ -1340,11 +1377,13 @@ export const markGstFiledInDb = async (id: string, arn: string): Promise<{ error
     writeLocalList(GST_LOCAL_KEY, list.map((i) => (i.id === id ? { ...i, arnNumber: arn, filedDate, filingStatus: 'Filed' } : i)));
     return {};
   }
-  const { error } = await supabase
+  const { data: rows, error } = await supabase
     .from('gst_returns')
     .update({ status: 'Filed', arn_number: arn, filed_date: filedDate, updated_at: new Date().toISOString() })
-    .eq('id', id);
-  return error ? { error: error.message } : {};
+    .eq('id', id)
+    .select('id');
+  if (error) return { error: error.message };
+  return rows && rows.length > 0 ? {} : { error: NO_ROW_UPDATED };
 };
 
 // ==============================================================================
@@ -1454,18 +1493,24 @@ export const updateTicketInDb = async (
       localStorage.setItem('shameer_crm_tickets_local', JSON.stringify(updated));
     }
 
-    if (isSupabaseConfigured() && isUuid(ticketId)) {
+    if (isSupabaseConfigured()) {
+      if (!isUuid(ticketId)) return { success: false, error: NOT_SAVED_YET };
       const dbUpdates: Record<string, any> = { updated_at: new Date().toISOString() };
       if (updates.status) dbUpdates.status = updates.status;
       if (updates.assignedStaffId) dbUpdates.assigned_staff_id = ensureUuid(updates.assignedStaffId, 'staff');
       if (updates.assignedAt) dbUpdates.assigned_at = new Date().toISOString();
       if (updates.resolvedAt) dbUpdates.resolved_at = new Date().toISOString();
       if (updates.resolutionNotes) dbUpdates.resolution_notes = updates.resolutionNotes;
+      if (updates.callerName !== undefined) dbUpdates.caller_name = updates.callerName;
+      if (updates.callerPhone !== undefined) dbUpdates.caller_phone = updates.callerPhone;
+      if (updates.subject !== undefined) dbUpdates.subject = updates.subject;
+      if (updates.description !== undefined) dbUpdates.description = updates.description;
+      if (updates.category !== undefined) dbUpdates.category = updates.category;
+      if (updates.priority !== undefined) dbUpdates.priority = updates.priority;
 
-      const { error } = await supabase.from('tickets').update(dbUpdates).eq('id', ticketId);
-      if (error) {
-        console.warn('Supabase ticket update notice:', error.message);
-      }
+      const { data: rows, error } = await supabase.from('tickets').update(dbUpdates).eq('id', ticketId).select('id');
+      if (error) return { success: false, error: error.message };
+      if (!rows || rows.length === 0) return { success: false, error: NO_ROW_UPDATED };
     }
 
     return { success: true };

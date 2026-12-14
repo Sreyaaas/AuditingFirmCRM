@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Plus, MessageSquare, Check, PhoneCall, Trash2 } from 'lucide-react';
-import { StaffTicket, StaffMember, TicketStatus, TicketPriority } from '../types/crm';
-import { Avatar, Badge, Button, Card, ConfirmDialog, EmptyState, IconButton, Metric, MetricGrid, PageHeader, SearchInput, Segmented, Select, Textarea, Toolbar, Tone } from './ui';
+import { Plus, MessageSquare, Check, PhoneCall, Trash2, Pencil } from 'lucide-react';
+import { StaffTicket, StaffMember, TicketStatus, TicketPriority, TicketCategory } from '../types/crm';
+import { Avatar, Badge, Button, Card, ConfirmDialog, EmptyState, Field, IconButton, Input, Modal, Metric, MetricGrid, PageHeader, SearchInput, Segmented, Select, Textarea, Toolbar, Tone } from './ui';
 
 interface StaffTicketDeskProps {
   tickets: StaffTicket[];
@@ -11,6 +11,7 @@ interface StaffTicketDeskProps {
   onUpdateStatus: (ticketId: string, newStatus: TicketStatus, notes?: string) => void;
   /** Administrators only. */
   onDelete?: (ticketId: string) => void;
+  onEditTicket?: (ticket: StaffTicket) => Promise<void> | void;
   onOpenNewTicketModal: () => void;
   onOpenWhatsAppForTicket: (ticket: StaffTicket) => void;
   onSelectClient: (clientId: string) => void;
@@ -23,6 +24,7 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
   onAssignToStaff,
   onUpdateStatus,
   onDelete,
+  onEditTicket,
   onOpenNewTicketModal,
   onOpenWhatsAppForTicket,
   onSelectClient,
@@ -33,6 +35,7 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
   const [resolvingTicketId, setResolvingTicketId] = useState<string | null>(null);
   const [resolutionInput, setResolutionInput] = useState<string>('');
   const [confirmDelete, setConfirmDelete] = useState<StaffTicket | null>(null);
+  const [editTicket, setEditTicket] = useState<StaffTicket | null>(null);
 
   const activeStaff = selectedStaffId ? staffList.find((s) => s.id === selectedStaffId) : null;
 
@@ -244,6 +247,7 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
                         </Button>
                       )}
                       <IconButton icon={MessageSquare} label="Send WhatsApp update" size="sm" onClick={() => onOpenWhatsAppForTicket(ticket)} />
+                      {onEditTicket && <IconButton icon={Pencil} label="Edit call" size="sm" onClick={() => setEditTicket(ticket)} />}
                       {onDelete && <IconButton icon={Trash2} label="Delete call" size="sm" className="hover:text-danger" onClick={() => setConfirmDelete(ticket)} />}
                     </div>
                   </div>
@@ -253,6 +257,10 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
           </ul>
         )}
       </Card>
+
+      {editTicket && onEditTicket && (
+        <EditTicketModal ticket={editTicket} onClose={() => setEditTicket(null)} onSave={onEditTicket} />
+      )}
 
       <ConfirmDialog
         isOpen={!!confirmDelete}
@@ -264,5 +272,104 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
         onConfirm={() => confirmDelete && onDelete?.(confirmDelete.id)}
       />
     </div>
+  );
+};
+
+const TICKET_CATEGORIES: TicketCategory[] = [
+  'GST & Return Query',
+  'Income Tax Notice',
+  'Bank Loan / Computation',
+  'Accounting & Books',
+  'DSC & Portal Access',
+  'General Inquiry',
+];
+const TICKET_PRIORITIES: TicketPriority[] = ['Urgent', 'High', 'Normal', 'Low'];
+
+const EditTicketModal: React.FC<{
+  ticket: StaffTicket;
+  onClose: () => void;
+  onSave: (ticket: StaffTicket) => Promise<void> | void;
+}> = ({ ticket, onClose, onSave }) => {
+  const [callerName, setCallerName] = useState(ticket.callerName || '');
+  const [callerPhone, setCallerPhone] = useState(ticket.callerPhone || '');
+  const [subject, setSubject] = useState(ticket.subject || '');
+  const [description, setDescription] = useState(ticket.description || '');
+  const [category, setCategory] = useState<TicketCategory>(ticket.category);
+  const [priority, setPriority] = useState<TicketPriority>(ticket.priority);
+  const [saving, setSaving] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!subject.trim() || !callerName.trim()) return;
+    setSaving(true);
+    try {
+      await onSave({
+        ...ticket,
+        callerName: callerName.trim(),
+        callerPhone: callerPhone.trim(),
+        subject: subject.trim(),
+        description: description.trim(),
+        category,
+        priority,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title="Edit call"
+      description={`${ticket.ticketNo} · ${ticket.tradeName || ticket.clientName}`}
+      size="md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form="edit-ticket-form" disabled={saving}>
+            {saving ? 'Saving…' : 'Save Changes'}
+          </Button>
+        </>
+      }
+    >
+      <form id="edit-ticket-form" onSubmit={submit} className="space-y-4">
+        <Field label="Subject" required>
+          <Input value={subject} onChange={(e) => setSubject(e.target.value)} required autoFocus />
+        </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Field label="Caller" required>
+            <Input value={callerName} onChange={(e) => setCallerName(e.target.value)} required />
+          </Field>
+          <Field label="Caller phone">
+            <Input value={callerPhone} onChange={(e) => setCallerPhone(e.target.value)} className="num" />
+          </Field>
+          <Field label="Category">
+            <Select value={category} onChange={(e) => setCategory(e.target.value as TicketCategory)}>
+              {(TICKET_CATEGORIES.includes(category) ? TICKET_CATEGORIES : [category, ...TICKET_CATEGORIES]).map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Priority">
+            <Select value={priority} onChange={(e) => setPriority(e.target.value as TicketPriority)}>
+              {TICKET_PRIORITIES.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <Field label="Details">
+          <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
+        </Field>
+      </form>
+    </Modal>
   );
 };

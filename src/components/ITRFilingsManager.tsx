@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { MessageSquare, ArrowUpRight, Plus, FileCheck, Trash2 } from 'lucide-react';
+import { MessageSquare, ArrowUpRight, Plus, FileCheck, Trash2, Pencil } from 'lucide-react';
 import { ITRFiling, StaffMember, ITRStatus, EntityType, Client } from '../types/crm';
 import { Avatar, Button, ConfirmDialog, EmptyState, Field, IconButton, Input, Label, Metric, MetricGrid, Modal, PageHeader, Pagination, SearchInput, Segmented, Select, TableCard, Tabs, Toolbar, cn, formatINR, nameInitials } from './ui';
 
@@ -21,6 +21,7 @@ interface ITRFilingsManagerProps {
   onAddNewTask?: (service?: string) => void;
   /** Administrators only. */
   onDelete?: (id: string) => void;
+  onEditITR?: (itr: ITRFiling) => Promise<void> | void;
   /** e.g. "AY 2026-27" — default for new returns. */
   assessmentYear?: string;
   /** Returns due within this many days are flagged. */
@@ -50,6 +51,7 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
   onSelectClient,
   onUpdateITRStatus,
   onDelete,
+  onEditITR,
   onAddITR,
   onAddNewTask,
   assessmentYear = 'AY 2026-27',
@@ -80,6 +82,7 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<ITRFiling | null>(null);
+  const [editItr, setEditItr] = useState<ITRFiling | null>(null);
   const [ackModalItem, setAckModalItem] = useState<ITRFiling | null>(null);
   const [ackInput, setAckInput] = useState('');
 
@@ -682,6 +685,7 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
                           {itr.status === 'Filed & e-Verified' ? 'Ack' : 'WhatsApp'}
                         </Button>
                         <IconButton icon={ArrowUpRight} label="View client account" size="sm" onClick={() => onSelectClient(itr.clientId)} />
+                        {onEditITR && <IconButton icon={Pencil} label="Edit return" size="sm" onClick={() => setEditItr(itr)} />}
                         {onDelete && <IconButton icon={Trash2} label="Delete return" size="sm" className="hover:text-danger" onClick={() => setConfirmDelete(itr)} />}
                       </div>
                     </td>
@@ -866,6 +870,10 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
         </form>
       </Modal>
 
+      {editItr && onEditITR && (
+        <EditITRModal itr={editItr} staffList={staffList} onClose={() => setEditItr(null)} onSave={onEditITR} />
+      )}
+
       <ConfirmDialog
         isOpen={!!confirmDelete}
         onClose={() => setConfirmDelete(null)}
@@ -876,5 +884,109 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
         onConfirm={() => confirmDelete && onDelete?.(confirmDelete.id)}
       />
     </div>
+  );
+};
+
+const ITR_FORMS: ITRFiling['itrForm'][] = ['ITR-1', 'ITR-2', 'ITR-3', 'ITR-4', 'ITR-5', 'ITR-6', 'ITR-7'];
+
+const EditITRModal: React.FC<{
+  itr: ITRFiling;
+  staffList: StaffMember[];
+  onClose: () => void;
+  onSave: (itr: ITRFiling) => Promise<void> | void;
+}> = ({ itr, staffList, onClose, onSave }) => {
+  const [form, setForm] = useState<ITRFiling['itrForm']>(itr.itrForm);
+  const [staffId, setStaffId] = useState(itr.assignedStaffId || '');
+  const [dueDate, setDueDate] = useState(itr.dueDate || '');
+  const [regime, setRegime] = useState<ITRFiling['regime']>(itr.regime);
+  const [tax, setTax] = useState(itr.taxLiabilityOrRefund ? String(itr.taxLiabilityOrRefund) : '');
+  const [fee, setFee] = useState(itr.estimatedFee ? String(itr.estimatedFee) : '');
+  const [ack, setAck] = useState(itr.acknowledgmentNo || '');
+  const [phone, setPhone] = useState(itr.phone || '');
+  const [saving, setSaving] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dueDate) return;
+    setSaving(true);
+    try {
+      await onSave({
+        ...itr,
+        itrForm: form,
+        assignedStaffId: staffId,
+        dueDate,
+        regime,
+        taxLiabilityOrRefund: Number(tax.replace(/,/g, '')) || 0,
+        estimatedFee: Number(fee.replace(/,/g, '')) || 0,
+        acknowledgmentNo: ack.trim() || undefined,
+        phone: phone.trim(),
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title="Edit return"
+      description={`${itr.clientName} · ${itr.assessmentYear}`}
+      size="md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form="edit-itr-form" disabled={saving}>
+            {saving ? 'Saving…' : 'Save Changes'}
+          </Button>
+        </>
+      }
+    >
+      <form id="edit-itr-form" onSubmit={submit} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <Field label="Form">
+          <Select value={form} onChange={(e) => setForm(e.target.value as ITRFiling['itrForm'])}>
+            {(ITR_FORMS.includes(itr.itrForm) ? ITR_FORMS : [itr.itrForm, ...ITR_FORMS]).map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Owner">
+          <Select value={staffId} onChange={(e) => setStaffId(e.target.value)}>
+            <option value="">Unassigned</option>
+            {staffList.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Due date" required>
+          <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} required className="num" />
+        </Field>
+        <Field label="Regime">
+          <Select value={regime} onChange={(e) => setRegime(e.target.value as ITRFiling['regime'])}>
+            <option value="New Regime (115BAC)">New regime</option>
+            <option value="Old Regime">Old regime</option>
+          </Select>
+        </Field>
+        <Field label="Tax payable / refund (₹)" hint="Negative for a refund.">
+          <Input inputMode="decimal" value={tax} onChange={(e) => setTax(e.target.value.replace(/[^0-9.,-]/g, ''))} className="num" />
+        </Field>
+        <Field label="Estimated fee (₹)">
+          <Input inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value.replace(/[^0-9.,]/g, ''))} className="num" />
+        </Field>
+        <Field label="Acknowledgement number">
+          <Input value={ack} onChange={(e) => setAck(e.target.value.toUpperCase())} className="font-mono" />
+        </Field>
+        <Field label="Phone">
+          <Input value={phone} onChange={(e) => setPhone(e.target.value)} className="num" />
+        </Field>
+      </form>
+    </Modal>
   );
 };

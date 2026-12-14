@@ -214,6 +214,21 @@ Dropdown lists remain in `practice_configs`.
 * **Generate Month Tasks uses only Master Data lists.** GST tasks are created only for clients on the Monthly GST list in Master Data (what the Monthly GST tab shows); the Clients directory "Monthly GST" flag is no longer used, because the New Client form ticked it by default and nearly every client had it. TDS tasks use only the TDS list and no longer fall back to all GST clients. The dialog lists the clients before generating.
 * **New clients are not Monthly GST by default.** The New Client form now starts with Monthly GST unticked, and a client auto-created from a task is no longer flagged Monthly GST. Existing clients keep their current flag (it no longer affects task generation).
 
+## 6g. Saves that failed silently, Monthly GST label (14 Dec 2026)
+
+* Status saves no longer fail silently. ITR status, call status / assignment and "mark GST filed" now
+  report database errors and put the old value back (as tasks already did). Updates also check that a
+  row was actually changed (`.select('id')`), and an item still being created reports "still being saved"
+  instead of being skipped.
+* Clients tab "Monthly GST" filter and the client detail badge follow the Master Data Monthly GST list
+  (display only, nothing written) once that list has entries; the old per-client tick box is ignored there.
+* Edit buttons (pencil) on Monthly / Quarterly Compliance rows (owner, notes, and due date + ARN per
+  return; saved with `updateTaskInDb`, which now also writes `arn_number` and `tax_payable`), Annual
+  Compliance rows (form, owner, due date, regime, tax, fee, acknowledgement, phone; real ITR rows use the
+  new `updateItrFilingInDb`, annual tasks go through `updateTaskInDb`) and Calls & Tickets (subject,
+  caller, phone, category, priority, details via `updateTicketInDb`). All are updates of the existing
+  row, never new rows; a failed save shows an error and restores the old values.
+
 ## 7. Known gaps / next steps
 * Bulk delete, and undo for deletes (use Archive when in doubt).
 * `src/utils/whatsapp.ts`: only `sendToGroup` is used; the other helpers are unused.

@@ -42,6 +42,7 @@ import {
   saveTaskToDb,
   updateTaskStatusInDb,
   updateTaskInDb,
+  updateItrFilingInDb,
   fetchProfilesFromDb,
   updateProfileInDb,
   updateClientInDb,
@@ -506,6 +507,7 @@ export function App() {
         acknowledgmentNo: t.arnNumber || undefined,
         lastActivity: t.lastUpdated || 'Recently added',
         phone: t.phone || client?.phone || '',
+        estimatedFee: t.estimatedFee,
       };
     });
   }, [annualTasks, clients]);
@@ -726,7 +728,7 @@ export function App() {
       return;
     }
     showToast(`${next.assignmentTitle || next.filingType} updated`);
-    addActivityLog('Assignment edited', `${next.assignmentTitle || next.filingType} · due ${next.dueDate}`, next.clientName, 'Task');
+    addActivityLog(next.assignmentTitle ? 'Assignment edited' : 'Task edited', `${next.assignmentTitle || next.filingType} · due ${next.dueDate}`, next.clientName, 'Task');
   };
 
     const handleUpdateITRStatus = async (id: string, newStatus: ITRStatus, ackNo?: string) => {
@@ -745,7 +747,40 @@ export function App() {
     setItrFilings((prev) => prev.map((i) => (i.id === id ? { ...i, status: newStatus, acknowledgmentNo, lastActivity: 'Just now' } : i)));
     showToast(`${itr.clientName}: ${newStatus}`);
     addActivityLog('ITR status updated', `${itr.itrForm} ${itr.assessmentYear} set to ${newStatus}`, itr.clientName, 'Filing');
-    reportSave(await updateItrFilingStatusInDb(id, newStatus, acknowledgmentNo), 'ITR status');
+    const res = await updateItrFilingStatusInDb(id, newStatus, acknowledgmentNo);
+    if (!res.success) {
+      setItrFilings((prev) => prev.map((i) => (i.id === id ? itr : i)));
+      reportSave({ error: res.error || 'unknown error' }, 'ITR status');
+    }
+  };
+
+  const handleEditITR = async (updated: ITRFiling) => {
+    const task = monthlyTasks.find((t) => t.id === updated.id);
+    if (task) {
+      // Annual work stored as a task: save the fields a task has.
+      await handleEditTask({
+        ...task,
+        filingType: updated.itrForm,
+        assignedStaffId: updated.assignedStaffId,
+        dueDate: updated.dueDate,
+        taxPayable: updated.taxLiabilityOrRefund,
+        estimatedFee: updated.estimatedFee,
+        arnNumber: updated.acknowledgmentNo,
+        phone: updated.phone,
+      });
+      return;
+    }
+    const before = itrFilings.find((i) => i.id === updated.id);
+    if (!before) return;
+    setItrFilings((prev) => prev.map((i) => (i.id === updated.id ? { ...updated, lastActivity: 'Just now' } : i)));
+    const res = await updateItrFilingInDb(updated);
+    if (!res.success) {
+      setItrFilings((prev) => prev.map((i) => (i.id === updated.id ? before : i)));
+      reportSave({ error: res.error || 'unknown error' }, 'Return');
+      return;
+    }
+    showToast(`${updated.clientName}: return updated`);
+    addActivityLog('ITR edited', `${updated.itrForm} ${updated.assessmentYear} · due ${updated.dueDate}`, updated.clientName, 'Filing');
   };
 
   const handleAddITR = async (newITR: Omit<ITRFiling, 'id' | 'lastActivity'>) => {
@@ -770,7 +805,11 @@ export function App() {
     );
     showToast(`${item.returnType} filed for ${item.clientName}`);
     addActivityLog('Return filed', `${item.returnType} for ${item.filingMonth} · ARN ${arn}`, item.clientName, 'Filing');
-    reportSave(await markGstFiledInDb(id, arn), 'Filing');
+    const res = await markGstFiledInDb(id, arn);
+    if (res.error) {
+      setGstCompliance((prev) => prev.map((i) => (i.id === id ? item : i)));
+      reportSave(res, 'Filing');
+    }
   };
 
   // ------------------------------------------------------- settings
@@ -965,6 +1004,20 @@ export function App() {
   // ------------------------------------------------------- delete / archive (administrators only)
   const activeClients = useMemo(() => clients.filter((c) => c.status !== 'Archived'), [clients]);
 
+  // "Monthly GST client" means: on the Master Data Monthly GST list (the Monthly GST tab).
+  // The old per-client tick box was on by default for most clients, so it is not trusted for display.
+  // Display only: nothing is written back to the database.
+  const clientsForDisplay = useMemo(() => {
+    const gstNames = new Set(
+      masterData.filter((r) => r.category === 'monthly-gst').map((r) => r.clientName.trim().toLowerCase())
+    );
+    if (gstNames.size === 0) return clients;
+    return clients.map((c) => {
+      const onList = gstNames.has((c.tradeName || '').trim().toLowerCase()) || gstNames.has((c.name || '').trim().toLowerCase());
+      return onList === c.isRecurringGST ? c : { ...c, isRecurringGST: onList };
+    });
+  }, [clients, masterData]);
+
   const handleArchiveClient = async (id: string, archived: boolean) => {
     if (!isAdmin) return;
     const client = clients.find((c) => c.id === id);
@@ -1093,7 +1146,32 @@ export function App() {
     );
     showToast(`Assigned to ${staff?.name ?? 'staff'}`);
     addActivityLog('Call assigned', `${ticket?.subject ?? ''} → ${staff?.name ?? 'staff'}`, ticket?.clientName, 'Client');
-    reportSave(await updateTicketInDb(ticketId, { assignedStaffId: staffId, assignedAt: new Date().toISOString(), status: 'In Progress' }), 'Assignment');
+    const res = await updateTicketInDb(ticketId, { assignedStaffId: staffId, assignedAt: new Date().toISOString(), status: 'In Progress' });
+    if (!res.success && ticket) {
+      setTickets((prev) => prev.map((t) => (t.id === ticketId ? ticket : t)));
+      reportSave({ error: res.error || 'unknown error' }, 'Assignment');
+    }
+  };
+
+  const handleEditTicket = async (updated: StaffTicket) => {
+    const before = tickets.find((t) => t.id === updated.id);
+    if (!before) return;
+    setTickets((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    const res = await updateTicketInDb(updated.id, {
+      callerName: updated.callerName,
+      callerPhone: updated.callerPhone,
+      subject: updated.subject,
+      description: updated.description,
+      category: updated.category,
+      priority: updated.priority,
+    });
+    if (!res.success) {
+      setTickets((prev) => prev.map((t) => (t.id === updated.id ? before : t)));
+      reportSave({ error: res.error || 'unknown error' }, 'Call');
+      return;
+    }
+    showToast(`${updated.ticketNo} updated`);
+    addActivityLog('Call edited', `${updated.ticketNo}: ${updated.subject}`, updated.clientName, 'Client');
   };
 
   const handleUpdateTicketStatus = async (ticketId: string, newStatus: TicketStatus, notes?: string) => {
@@ -1105,10 +1183,11 @@ export function App() {
     );
     showToast(`${ticket?.ticketNo ?? 'Call'}: ${newStatus}`);
     addActivityLog(`Call ${newStatus.toLowerCase()}`, `${ticket?.ticketNo ?? ''}${notes ? ` — ${notes}` : ''}`, ticket?.clientName, 'Client');
-    reportSave(
-      await updateTicketInDb(ticketId, { status: newStatus, resolvedAt: newStatus === 'Resolved' ? new Date().toISOString() : undefined, resolutionNotes: notes }),
-      'Call update'
-    );
+    const res = await updateTicketInDb(ticketId, { status: newStatus, resolvedAt: newStatus === 'Resolved' ? new Date().toISOString() : undefined, resolutionNotes: notes });
+    if (!res.success && ticket) {
+      setTickets((prev) => prev.map((t) => (t.id === ticketId ? ticket : t)));
+      reportSave({ error: res.error || 'unknown error' }, 'Call update');
+    }
   };
 
   // ------------------------------------------------------- fees
@@ -1943,6 +2022,7 @@ export function App() {
                   onFilterStaff={(staffId) => setSelectedStaffId(staffId)}
                 />
                 <ComplianceTaskManager
+                  onEditTask={handleEditTask}
                   tasks={monthlyTasks}
                   staffList={staffList}
                   selectedStaffId={selectedStaffId}
@@ -1970,6 +2050,7 @@ export function App() {
 
             {activeTab === 'monthly' && (
               <ComplianceTaskManager
+                onEditTask={handleEditTask}
                 tasks={monthlyWorkTasks}
                 staffList={staffList}
                 selectedStaffId={selectedStaffId}
@@ -2166,6 +2247,7 @@ export function App() {
 
             {activeTab === 'quarterly' && (
               <ComplianceTaskManager
+                onEditTask={handleEditTask}
                 tasks={quarterlyTasks}
                 staffList={staffList}
                 selectedStaffId={selectedStaffId}
@@ -2241,6 +2323,7 @@ export function App() {
                 onOpenWhatsApp={(itr) => openWhatsApp({ itr })}
                 onSelectClient={handleSelectClient}
                 onUpdateITRStatus={handleUpdateITRStatus}
+                onEditITR={handleEditITR}
                 onAddITR={handleAddITR}
                 onAddNewTask={(service) => handleOpenNewTaskWithService('annual', service, true)}
                 onDelete={isAdmin ? handleDeleteITR : undefined}
@@ -2249,7 +2332,7 @@ export function App() {
 
             {activeTab === 'clients' && (
               <ClientDirectory
-                clients={clients}
+                clients={clientsForDisplay}
                 debtors={debtors}
                 canViewFees={canViewFees}
                 staffList={staffList}
@@ -2459,6 +2542,7 @@ export function App() {
                   selectedStaffId={selectedStaffId}
                   onAssignToStaff={handleAssignTicket}
                   onUpdateStatus={handleUpdateTicketStatus}
+                  onEditTicket={handleEditTicket}
                   onDelete={isAdmin ? handleDeleteTicket : undefined}
                   onOpenNewTicketModal={() => setIsNewTicketOpen(true)}
                   onOpenWhatsAppForTicket={(ticket) => openWhatsApp({ ticket })}
@@ -2616,7 +2700,7 @@ export function App() {
       <ClientDetailDrawer
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
-        client={selectedClient}
+        client={selectedClient ? clientsForDisplay.find((c) => c.id === selectedClient.id) || selectedClient : null}
         task={selectedClient ? monthlyTasks.find((t) => t.clientId === selectedClient.id) : null}
         itrFiling={selectedClient ? combinedAnnualFilings.find((i) => i.clientId === selectedClient.id || i.clientName === selectedClient.name) : null}
         debtor={selectedClient && canViewFees ? findDebtorForClient(debtors, selectedClient) || null : null}
