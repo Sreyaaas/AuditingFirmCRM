@@ -1113,6 +1113,7 @@ export const fetchBillingsFromDb = async (): Promise<OfficeBillingEntry[]> => {
       rcm: Number(r.rcm) || undefined,
       taxAmount: Number(r.tax_amount) || undefined,
       advanceReceived: Number(r.advance_received) || undefined,
+      previousOutstanding: Number(r.previous_outstanding) || undefined,
       receivedAmount: r.received_amount !== undefined && r.received_amount !== null ? Number(r.received_amount) : undefined,
       billingStatus: r.billing_status || '',
       paymentMode: r.payment_mode || undefined,
@@ -1170,7 +1171,11 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
     onedrive_synced: Boolean(entry.oneDriveSynced),
     onedrive_url: entry.oneDriveUrl || '',
     onedrive_synced_at: entry.oneDriveSyncedAt || null,
+    previous_outstanding: entry.previousOutstanding || 0,
   };
+  // Used when migration 011 (previous_outstanding) has not been applied yet.
+  const { previous_outstanding: _po, ...extendedWithoutOutstanding } = extendedFields;
+  const isColumnError = (err: any) => !!err && (err.message?.includes('column') || err.code === '42703' || err.code === 'PGRST204');
 
   let existingId: string | undefined = isUuid(entry.id) ? entry.id : undefined;
   if (!existingId && entry.invoiceNumber) {
@@ -1184,7 +1189,10 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
 
   if (existingId) {
     let { error } = await supabase.from('office_billings').update(extendedFields).eq('id', existingId);
-    if (error && (error.message?.includes('column') || error.code === '42703')) {
+    if (isColumnError(error)) {
+      ({ error } = await supabase.from('office_billings').update(extendedWithoutOutstanding).eq('id', existingId));
+    }
+    if (isColumnError(error)) {
       const fallback = await supabase.from('office_billings').update(baseFields).eq('id', existingId);
       error = fallback.error;
     }
@@ -1197,7 +1205,13 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
     ...extendedFields,
   };
   let { data: inserted, error } = await supabase.from('office_billings').insert(insertExtended).select('id').single();
-  if (error && (error.message?.includes('column') || error.code === '42703')) {
+  if (isColumnError(error)) {
+    const { previous_outstanding: _p, ...insertWithoutOutstanding } = insertExtended;
+    const retry = await supabase.from('office_billings').insert(insertWithoutOutstanding).select('id').single();
+    inserted = retry.data;
+    error = retry.error;
+  }
+  if (isColumnError(error)) {
     const fallback = await supabase
       .from('office_billings')
       .insert({ serial_no: entry.serialNo, invoice_number: entry.invoiceNumber || '', ...baseFields })

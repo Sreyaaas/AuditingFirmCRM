@@ -460,7 +460,8 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
         c.tradeName.toLowerCase() === entry.clientName.toLowerCase() ||
         c.name.toLowerCase() === entry.clientName.toLowerCase()
     );
-    const total = (Number(entry.professionalIncome) || 0) + (Number(entry.oopExpenses) || 0);
+    const carried = Math.max(0, Number(entry.previousOutstanding) || 0);
+    const total = (Number(entry.professionalIncome) || 0) + (Number(entry.oopExpenses) || 0) + carried;
     let advance = Number(entry.advanceReceived) || 0;
     if (!advance && entry.invoiceNumber) {
       try {
@@ -475,6 +476,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
       `*Date:* ${entry.date ? formatDate(entry.date) : 'Recent'}\n` +
       `*Billed To:* ${entry.clientName}\n\n` +
       `*Professional Service:* ${entry.natureOfService}\n` +
+      (carried > 0 ? `*Previous Outstanding:* ₹${carried.toLocaleString('en-IN')}\n` : '') +
       (advance > 0 ? `*Subtotal:* ₹${total.toLocaleString('en-IN')}\n*Less Advance Received:* -₹${advance.toLocaleString('en-IN')}\n` : '') +
       `*Amount Payable:* ₹${netPayable.toLocaleString('en-IN')}\n\n` +
       `*Payment Details:*\n` +
@@ -751,7 +753,9 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
               paginatedBillings.map((b, idx) => {
                 const rowKey = b.id || `${b.period}-${b.serialNo}-${idx}`;
                 const rowNum = (page - 1) * pageSize + idx + 1;
-                const total = invoiceTotalOf(b);
+                const carried = Math.max(0, Number(b.previousOutstanding) || 0);
+                const invoiceAmt = invoiceTotalOf(b);
+                const total = invoiceAmt + carried;
                 const balanceDue = invoiceBalanceDueOf(b);
                 const matchedClient = clients.find(
                   (c) =>
@@ -806,7 +810,10 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                     </td>
                     <td className="num text-right whitespace-nowrap text-xs font-mono">
                       <div className="font-semibold text-fg">{formatINR(total)}</div>
-                      {balanceDue > 0 && balanceDue < total && (
+                      {carried > 0 && (
+                        <div className="text-xs text-fg-subtle">incl. {formatINR(carried)} outstanding</div>
+                      )}
+                      {balanceDue > 0 && balanceDue < invoiceAmt && (
                         <div className="text-2xs text-warning">Due {formatINR(balanceDue)}</div>
                       )}
                     </td>

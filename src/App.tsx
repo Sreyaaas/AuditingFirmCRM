@@ -110,6 +110,7 @@ import { isDraftInvoice,
   applyPayment,
   autoAdvanceDebtorsToIST,
   billingMatchesParty,
+  normalizeEntityName,
   collectMonths,
   createDebtorFromClient,
   currentMonthKey,
@@ -1108,24 +1109,34 @@ export function App() {
     addActivityLog('Clients synced to debtors', `Added ${missing.length} active client account(s) to Debtors`, undefined, 'Payment');
   };
 
-  const handleRecordDebtorPayment = async (
-    debtorId: string,
+  /**
+   * Applies a payment to a client's open invoices, oldest first, so the Invoices tab matches
+   * Debtors. `excludeKeys` skips invoices already updated by the caller.
+   */
+  const settleOpenInvoices = async (
+    party: { debtor?: DebtorRecord | null; clientId?: string; clientName?: string },
     amount: number,
-    mode?: string,
-    reference?: string,
-    bankAccount?: string
+    pay: { mode?: string; bankAccount?: string; reference?: string },
+    excludeKeys: string[] = []
   ) => {
-    const record = debtors.find((d) => d.id === debtorId);
-    if (!record) return;
-    const targetMonth = collectMonths([record]).pop() || currentMonthKey();
-    const updated = applyPayment(record, amount, targetMonth);
-    setDebtors((prev) => prev.map((d) => (d.id === debtorId ? updated : d)));
-
-    // FIFO settlement across open invoices for this client so Invoices & Billing stays in sync
-    const matchedClient = findClientForDebtor(clients, record);
+    if (!(amount > 0)) return;
+    const debtor = party.debtor || null;
+    const client =
+      (party.clientId && clients.find((c) => c.id === party.clientId)) ||
+      (debtor ? findClientForDebtor(clients, debtor) : undefined) ||
+      null;
     const todayIso = localIsoDate();
+    const exclude = new Set(excludeKeys.filter(Boolean));
     const openInvoices = billings
-      .filter((b) => !isDraftInvoice(b) && billingMatchesParty(b, { debtor: record, client: matchedClient }) && invoiceBalanceDueOf(b) > 0)
+      .filter(
+        (b) =>
+          !exclude.has(b.id || '') &&
+          !exclude.has(b.invoiceNumber || '') &&
+          !isDraftInvoice(b) &&
+          (billingMatchesParty(b, { debtor, client }) ||
+            (!!party.clientName && normalizeEntityName(b.clientName) === normalizeEntityName(party.clientName))) &&
+          invoiceBalanceDueOf(b) > 0
+      )
       .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.serialNo || 0) - (b.serialNo || 0));
 
     let remaining = amount;
@@ -1135,25 +1146,43 @@ export function App() {
       const due = invoiceBalanceDueOf(inv);
       const applied = Math.min(remaining, due);
       if (applied <= 0) continue;
-      const nextReceived = invoicePaidOf(inv) + applied;
       const nextDue = Math.max(0, due - applied);
       modifiedInvoices.push({
         ...inv,
-        receivedAmount: nextReceived,
+        receivedAmount: invoicePaidOf(inv) + applied,
         billingStatus: nextDue === 0 ? 'Received' : 'Partially Paid',
-        paymentMode: mode || inv.paymentMode,
-        bankAccount: bankAccount || inv.bankAccount,
-        paymentRef: reference || inv.paymentRef,
+        paymentMode: pay.mode || inv.paymentMode,
+        bankAccount: pay.bankAccount || inv.bankAccount,
+        paymentRef: pay.reference || inv.paymentRef,
         paidDate: todayIso,
       });
       remaining -= applied;
     }
+    if (modifiedInvoices.length === 0) return;
+    const byKey = new Map(modifiedInvoices.map((m) => [m.id || m.invoiceNumber, m]));
+    setBillings((prev) => prev.map((b) => byKey.get(b.id || b.invoiceNumber) || b));
+    const results = await Promise.all(modifiedInvoices.map((m) => saveBillingToDb(m)));
+    const failed = results.find((r) => r.error);
+    if (failed) reportSave(failed, 'Invoice payment');
+  };
 
-    if (modifiedInvoices.length > 0) {
-      const byKey = new Map(modifiedInvoices.map((m) => [m.id || m.invoiceNumber, m]));
-      setBillings((prev) => prev.map((b) => byKey.get(b.id || b.invoiceNumber) || b));
-      Promise.all(modifiedInvoices.map((m) => saveBillingToDb(m))).catch(() => {});
-    }
+  const handleRecordDebtorPayment = async (
+    debtorId: string,
+    amount: number,
+    mode?: string,
+    reference?: string,
+    bankAccount?: string
+  ) => {
+    const record = debtors.find((d) => d.id === debtorId);
+    if (!record) return;
+    // Book the receipt in the register's open month (the month the Debtors screen shows),
+    // not this account's own last month, which can lag behind after a new month is started.
+    const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
+    const updated = applyPayment(record, amount, targetMonth);
+    setDebtors((prev) => prev.map((d) => (d.id === debtorId ? updated : d)));
+
+    // FIFO settlement across open invoices for this client so Invoices & Billing stays in sync
+    await settleOpenInvoices(record, amount, { mode, bankAccount, reference });
 
     const bankDesc = bankAccount ? ` into ${bankAccount}` : '';
     const refDesc = reference ? ` (Ref: ${reference})` : '';
@@ -1164,7 +1193,12 @@ export function App() {
       record.clientName,
       'Payment'
     );
-    reportSave(await saveDebtorToDb(updated), 'Payment');
+    const dRes = await saveDebtorToDb(updated);
+    if (dRes.id && dRes.id !== updated.id) {
+      const assignedId = dRes.id;
+      setDebtors((prev) => prev.map((d) => (d.id === updated.id ? { ...d, id: assignedId } : d)));
+    }
+    reportSave(dRes, 'Payment');
   };
 
   const handleReceiveInvoicePayment = async (
@@ -1239,7 +1273,7 @@ export function App() {
       targetDebtor = applyPayment(targetDebtor, amount, payMonth);
       setDebtors((prev) => [...prev, targetDebtor!]);
     } else {
-      const ledgerMonth = collectMonths([targetDebtor]).pop() || payMonth;
+      const ledgerMonth = collectMonths(debtors).pop() || payMonth;
       if (draftTotal > 0) targetDebtor = applyBilling(targetDebtor, draftTotal, invoice.period || ledgerMonth);
       targetDebtor = applyPayment(targetDebtor, amount, ledgerMonth);
       setDebtors((prev) => prev.map((d) => (d.id === targetDebtor!.id ? targetDebtor! : d)));
@@ -1251,6 +1285,17 @@ export function App() {
       setDebtors((prev) => prev.map((d) => (d.id === targetDebtor!.id ? { ...d, id: assignedId } : d)));
     }
     reportSave(dRes, 'Balance');
+
+    // A payment larger than this invoice's due settles the client's other open invoices.
+    const extra = Math.max(0, amount - appliedToInvoice);
+    if (extra > 0) {
+      await settleOpenInvoices(
+        { debtor: targetDebtor, clientId: invoice.clientId, clientName: invoice.clientName },
+        extra,
+        { mode, bankAccount, reference },
+        [invoice.id || '', invoice.invoiceNumber || '']
+      );
+    }
 
     const bankDesc = bankAccount ? ` into ${bankAccount}` : '';
     const refDesc = reference ? ` (Ref: ${reference})` : '';
@@ -1376,8 +1421,15 @@ export function App() {
 
     const existing = existingIndex >= 0 ? billings[existingIndex] : null;
     const advanceAmt = Number(billingData.advanceReceived ?? existing?.advanceReceived ?? 0) || 0;
+    const carriedOutstanding = Math.max(0, Number(billingData.previousOutstandingOverride ?? existing?.previousOutstanding ?? 0) || 0);
+    const invoiceDueBeforeSpot = Math.max(0, totalAmount - advanceAmt);
+    // Money taken on the spot can cover the carried outstanding too. The whole amount goes to
+    // the client's balance; the invoice itself records only the part that settles its own fee.
+    const spotTotal = billingData.spotPayment
+      ? Math.max(0, Math.min(invoiceDueBeforeSpot + carriedOutstanding, Number(billingData.spotPayment.amount) || 0))
+      : 0;
     const spotPaid = billingData.spotPayment
-      ? Math.max(0, Math.min(Math.max(0, totalAmount - advanceAmt), Number(billingData.spotPayment.amount) || 0))
+      ? Math.min(invoiceDueBeforeSpot, spotTotal)
       : existing
       ? invoicePaidOf(existing)
       : 0;
@@ -1414,6 +1466,7 @@ export function App() {
         professionalIncome: billingData.amount,
         oopExpenses: billingData.oopExpenses || 0,
         advanceReceived: advanceAmt,
+        previousOutstanding: carriedOutstanding,
         receivedAmount: spotPaid,
         billingStatus: nextStatus,
         paymentMode: billingData.spotPayment?.mode || existing.paymentMode,
@@ -1441,6 +1494,7 @@ export function App() {
         professionalIncome: billingData.amount,
         oopExpenses: billingData.oopExpenses || 0,
         advanceReceived: advanceAmt,
+        previousOutstanding: carriedOutstanding,
         receivedAmount: spotPaid,
         user: currentUser?.name || 'Ameen',
         billingStatus: nextStatus,
@@ -1460,10 +1514,10 @@ export function App() {
       // Keep the counter one past the number just used.
       const usedNum = Number(/(\d+)$/.exec(invoiceNumber)?.[1] || 0);
       if (usedNum >= nextFreeInvoiceNumber) advanceInvoiceCounter(usedNum + 1);
-      const spotSummary = spotPaid > 0 ? ` · ₹${spotPaid.toLocaleString('en-IN')} paid on spot` : '';
+      const spotSummary = spotTotal > 0 ? ` · ₹${spotTotal.toLocaleString('en-IN')} paid on spot` : '';
       showToast(`Invoice ${invoiceNumber} · ₹${totalAmount.toLocaleString('en-IN')} billed to ${billingData.clientName}${spotSummary}`);
       addActivityLog(
-        spotPaid > 0 ? 'Fee billed & spot payment' : 'Fee billed',
+        spotTotal > 0 ? 'Fee billed & spot payment' : 'Fee billed',
         `${invoiceNumber} · ₹${totalAmount.toLocaleString('en-IN')} for ${billingData.description}${spotSummary}`,
         billingData.clientName,
         'Payment'
@@ -1494,25 +1548,44 @@ export function App() {
 
     const ledgerPeriod = period || collectMonths([targetDebtor]).pop() || currentMonthKey();
     let updatedDebtor = targetDebtor;
+    // The outstanding override sets the balance before a NEW bill. When editing, the balance
+    // already contains this invoice, so overriding it would wipe the bill.
     if (
+      !existing &&
       billingData.previousOutstandingOverride !== undefined &&
       updatedDebtor.currentBalance !== billingData.previousOutstandingOverride
     ) {
       updatedDebtor = setDebtorBalance(updatedDebtor, billingData.previousOutstandingOverride, ledgerPeriod);
     }
     if (existing && !isDraftInvoice(existing)) {
-      const billedDelta = totalAmount - invoiceTotalOf(existing);
-      const paidDelta = billingData.spotPayment ? spotPaid - invoicePaidOf(existing) : 0;
-      if (billedDelta !== 0) {
-        updatedDebtor = adjustBilling(updatedDebtor, billedDelta, existing.period || ledgerPeriod);
+      const oldPeriod = existing.period || ledgerPeriod;
+      if (oldPeriod !== ledgerPeriod) {
+        // Invoice moved to another month: take the old bill out of its month, book the new one.
+        updatedDebtor = adjustBilling(updatedDebtor, -invoiceTotalOf(existing), oldPeriod);
+        updatedDebtor = applyBilling(updatedDebtor, totalAmount, ledgerPeriod);
+      } else {
+        const billedDelta = totalAmount - invoiceTotalOf(existing);
+        if (billedDelta !== 0) updatedDebtor = adjustBilling(updatedDebtor, billedDelta, ledgerPeriod);
       }
+      const paidDelta = billingData.spotPayment ? spotPaid - invoicePaidOf(existing) : 0;
       if (paidDelta !== 0) {
-        updatedDebtor = adjustPayment(updatedDebtor, paidDelta, existing.period || ledgerPeriod);
+        updatedDebtor = adjustPayment(updatedDebtor, paidDelta, oldPeriod);
+      }
+      const advanceDelta = advanceAmt - (Number(existing.advanceReceived) || 0);
+      if (advanceDelta !== 0) {
+        updatedDebtor = adjustPayment(updatedDebtor, advanceDelta, ledgerPeriod);
       }
     } else {
+      // An advance already entered in Debtors shows as a credit balance; only the part of the
+      // advance not already there is recorded now, so it is never counted twice.
+      const creditBefore = Math.max(0, -updatedDebtor.currentBalance);
+      const advanceToRecord = Math.max(0, advanceAmt - creditBefore);
       updatedDebtor = applyBilling(updatedDebtor, totalAmount, ledgerPeriod);
-      if (spotPaid > 0) {
-        updatedDebtor = applyPayment(updatedDebtor, spotPaid, ledgerPeriod);
+      if (advanceToRecord > 0) {
+        updatedDebtor = applyPayment(updatedDebtor, advanceToRecord, ledgerPeriod);
+      }
+      if (spotTotal > 0) {
+        updatedDebtor = applyPayment(updatedDebtor, spotTotal, ledgerPeriod);
       }
     }
 
@@ -1544,6 +1617,17 @@ export function App() {
       );
     }
     reportSave(bRes, 'Invoice');
+
+    // Money taken on the spot beyond this invoice's own fee settles the client's older invoices.
+    const spotExtra = Math.max(0, spotTotal - (billingData.spotPayment ? spotPaid : 0));
+    if (!existing && spotExtra > 0) {
+      await settleOpenInvoices(
+        { debtor: updatedDebtor, clientId: savedEntry.clientId, clientName: savedEntry.clientName },
+        spotExtra,
+        { mode: billingData.spotPayment?.mode, bankAccount: billingData.spotPayment?.bankAccount, reference: billingData.spotPayment?.reference },
+        [savedEntry.id || '', savedEntry.invoiceNumber || '', bRes.id || '']
+      );
+    }
   };
 
   const handleAddDebtorBilling = async (

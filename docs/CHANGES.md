@@ -197,6 +197,16 @@ Dropdown lists remain in `practice_configs`.
 * Financial year options and default periods in the task form are worked out from today's date instead of being fixed to 2026-27.
 * e2e tests updated for the Moon/Sun theme switch and the renamed Monthly / Annual Compliance pages.
 
+## 6e. Invoice outstanding and debtor receipts (14 Dec 2026)
+
+* **Invoices tab shows the carried outstanding.** When "Include previous outstanding balance" is ticked, the amount is saved on the invoice (`office_billings.previous_outstanding`, migration `011_billing_previous_outstanding.sql`, run it once in the SQL Editor). The Invoices table total and the WhatsApp message include it (with an "incl. … outstanding" line); reopening the invoice restores it. It is display only: the balance is already in `debtor_records`, so it is never billed twice. Editing an invoice no longer resets the debtor balance to the old outstanding. If the migration is not run, invoices still save, just without this field.
+* **Outstanding is found when billing from Debtors.** The invoice form now looks up the client's account from the current debtor list (by account, client id, then name) when it opens, when a client is picked or typed, and when "Include previous outstanding balance" is ticked, so the box is no longer empty for a client who owes money.
+* **Debtor receipts land in the month on screen.** Receive payment (Debtors and Invoices) now books into the register's latest month instead of the account's own last month, which could be an older month for accounts that missed a "Start month" and so looked unrecorded. Invoice updates from a receipt are awaited and errors shown; a new debtor's database id is kept after a receipt.
+* **Spot payments can cover the outstanding.** "Paid on Spot" now settles everything on the invoice, fee plus carried outstanding. A partial spot payment larger than the fee is no longer cut down: the full amount reduces the client's balance, the invoice records the part for its own fee, and the rest settles the client's older open invoices, oldest first.
+* **Advances reach Debtors.** "Advance Received (Less)" on a new invoice is now recorded as received in Debtors. If the advance was already entered in Debtors (the account shows a credit), only the part not already there is recorded, so nothing is counted twice. Editing an invoice's advance adjusts the balance by the difference.
+* **Invoice "Due" matches Debtors.** The Due line under an invoice is for that invoice's own fee; the carried outstanding is shown as "incl. … outstanding". Any payment (Debtors → Receive, Invoices → Receive Payment, or spot) larger than one invoice settles the client's other open invoices oldest first (`settleOpenInvoices` in `App.tsx`).
+* **Editing an invoice's date to another month** moves its bill to the new month in Debtors instead of adjusting the old month.
+
 ## 7. Known gaps / next steps
 * Bulk delete, and undo for deletes (use Archive when in doubt).
 * `src/utils/whatsapp.ts`: only `sendToGroup` is used; the other helpers are unused.

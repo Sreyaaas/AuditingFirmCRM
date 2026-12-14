@@ -305,8 +305,15 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         clientId: prefillBilling.clientId,
         clientName: prefillBilling.clientName,
       });
-      setDebtorBalance(matchedDebtor?.currentBalance || 0);
-      setIncludeOutstanding(false);
+      // Reopening a saved invoice: show the outstanding it was issued with.
+      const carried = Math.max(0, Number(prefillBilling.previousOutstanding) || 0);
+      if (carried > 0) {
+        setDebtorBalance(carried);
+        setIncludeOutstanding(true);
+      } else {
+        setDebtorBalance(matchedDebtor?.currentBalance || 0);
+        setIncludeOutstanding(false);
+      }
 
       let restoredAdvance = Number(prefillBilling.advanceReceived) || 0;
       if (!restoredAdvance && prefillBilling.invoiceNumber) {
@@ -385,9 +392,13 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         setCity('');
       }
 
+      // Use the live account from the list (the passed record can be stale) and fall back to name matching.
       const matchedDebtor = !isClientObj
-        ? initialClient
-        : findDebtorForClient(debtors, initialClient);
+        ? debtors.find((d) => d.id === initialClient.id) ||
+          findDebtorForBilling(debtors, clients, { clientId: initialClient.clientId, clientName: initialClient.clientName }) ||
+          initialClient
+        : findDebtorForBilling(debtors, clients, { clientId: initialClient.id, clientName: initialClient.tradeName }) ||
+          findDebtorForClient(debtors, initialClient);
 
       if (matchedDebtor && matchedDebtor.currentBalance > 0) {
         setDebtorBalance(matchedDebtor.currentBalance);
@@ -411,6 +422,23 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       setAdvanceReceived(0);
     }
   }, [isOpen, initialClient, prefillBilling]);
+
+  /** Current balance of the debtor account for the client on this invoice (by id, then name). */
+  const lookupDebtorBalance = (clientId?: string, name?: string): number => {
+    const d = findDebtorForBilling(debtors, clients, {
+      clientId: clientId || undefined,
+      clientName: (name || '').trim() || undefined,
+    });
+    return d?.currentBalance || 0;
+  };
+
+  const handleToggleOutstanding = (checked: boolean) => {
+    if (checked) {
+      const live = lookupDebtorBalance(selectedClientId, clientName);
+      if (live > 0) setDebtorBalance(live);
+    }
+    setIncludeOutstanding(checked);
+  };
 
   // Client Selection
   const handleClientSelect = (clientId: string) => {
@@ -446,14 +474,10 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         ]);
       }
 
-      const matchedDebtor = findDebtorForClient(debtors, matchedClient);
-      if (matchedDebtor && matchedDebtor.currentBalance > 0) {
-        setDebtorBalance(matchedDebtor.currentBalance);
-        setIncludeOutstanding(true);
-      } else {
-        setDebtorBalance(matchedDebtor?.currentBalance || 0);
-        setIncludeOutstanding(false);
-      }
+      const balance = lookupDebtorBalance(matchedClient.id, matchedClient.tradeName) ||
+        lookupDebtorBalance(undefined, matchedClient.name);
+      setDebtorBalance(balance);
+      setIncludeOutstanding(balance > 0);
     }
   };
 
@@ -555,7 +579,8 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   const outstandingAmount = includeOutstanding ? Math.max(0, debtorBalance) : 0;
   const grossTotal = currentInvoiceTotal + outstandingAmount;
   const netBeforeSpot = Math.max(0, grossTotal - (Number(advanceReceived) || 0));
-  const fullSpotCap = Math.max(0, currentInvoiceTotal - (Number(advanceReceived) || 0));
+  // "Paid on Spot" settles everything on the invoice, including any outstanding carried onto it.
+  const fullSpotCap = netBeforeSpot;
   const spotPaidAmount =
     settlementMode === 'full'
       ? fullSpotCap
@@ -1150,6 +1175,14 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                 placeholder="Client Name or Business"
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
+                onBlur={() => {
+                  if (selectedClientId || prefillBilling) return;
+                  const balance = lookupDebtorBalance(undefined, clientName);
+                  if (balance > 0) {
+                    setDebtorBalance(balance);
+                    setIncludeOutstanding(true);
+                  }
+                }}
                 className="h-8 text-xs font-medium"
                 required
               />
@@ -1383,7 +1416,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                 <input
                   type="checkbox"
                   checked={includeOutstanding}
-                  onChange={(e) => setIncludeOutstanding(e.target.checked)}
+                  onChange={(e) => handleToggleOutstanding(e.target.checked)}
                   className="rounded text-accent focus:ring-accent w-4 h-4"
                 />
                 <span>Include previous outstanding balance</span>

@@ -184,6 +184,8 @@ export interface OfficeBillingEntry {
   taxAmount?: number;
   oopExpenses?: number;
   advanceReceived?: number;
+  /** Earlier balance carried onto this invoice (shown on the invoice; already in the client's balance, so not billed again). */
+  previousOutstanding?: number;
   /** Payments collected against this invoice (spot payment or later receipts). */
   receivedAmount?: number;
   billingStatus?: 'Billed' | 'Pending' | 'Partially Paid' | 'Received' | '';
