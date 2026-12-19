@@ -105,7 +105,7 @@ import {
   saveStoredFirmProfile,
   saveStoredWhatsAppTemplates,
 } from './services/firmConfigService';
-import { localIsoDate } from './utils/date';
+import { currentFyRange, localIsoDate } from './utils/date';
 import { isDraftInvoice,
   adjustBilling,
   adjustPayment,
@@ -510,7 +510,7 @@ export function App() {
         const start = Number(m[1]) + 1;
         return `AY ${start}-${String((start + 1) % 100).padStart(2, '0')}`;
       };
-      const rawFy = t.period?.startsWith('FY') ? t.period : (t.financialYear ? `FY ${t.financialYear}` : 'FY 2025-26');
+      const rawFy = t.period?.startsWith('FY') ? t.period : (t.financialYear ? `FY ${t.financialYear}` : currentFyRange().prevFyLabel);
       const computedAy = t.period?.startsWith('AY') ? t.period : fyToAy(t.financialYear || rawFy);
 
       return {
@@ -630,12 +630,21 @@ export function App() {
 
   // ------------------------------------------------------- session actions
   const handleLogout = useCallback(async () => {
-    addActivityLog('Signed out', 'Session ended', undefined, 'Security');
+    await addActivityLog('Signed out', 'Session ended', undefined, 'Security');
     await signOut();
     if (!LOCAL_MODE) clearLocalDataCache();
     setSession(null);
     setActiveTab('dashboard');
     setProfiles([]);
+    setClients([]);
+    setMonthlyTasks([]);
+    setItrFilings([]);
+    setDebtors([]);
+    setBillings([]);
+    setGstCompliance([]);
+    setTickets([]);
+    setMasterData([]);
+    setActivityLogs([]);
     setDataState('idle');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser?.id]);

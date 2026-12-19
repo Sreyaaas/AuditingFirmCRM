@@ -51,6 +51,7 @@ import { cleanWhatsAppPhone, sendToGroup, sendToIndividual, getClientPhoneOption
 import { SelectRecipientModal } from './SelectRecipientModal';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { currentMonthKey as istMonthKey, findDebtorForBilling, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf } from '../utils/debtors';
+import { currentFyRange } from '../utils/date';
 import { exportBatchInvoicesPdf } from '../utils/invoicePdf';
 import { FirmProfileSettings } from '../services/firmConfigService';
 import { localIsoDate } from '../utils/date';
@@ -284,7 +285,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
       if (i.status === 'Filed & e-Verified' || (i.status as string) === 'Completed' || (i.status as string) === 'Filed') {
         const client = clients.find((c) => c.id === i.clientId || c.tradeName.toLowerCase() === i.clientName.toLowerCase());
         const service = i.itrForm || 'Income Tax Return';
-        const period = i.assessmentYear || 'AY 2026-27';
+        const period = i.assessmentYear || currentFyRange().prevAyLabel;
         const matched = billings.find((b) => isMatch(b, i.clientName, i.clientName, service, period) || (i.invoiceNumber && b.invoiceNumber === i.invoiceNumber));
         list.push({
           id: i.id,

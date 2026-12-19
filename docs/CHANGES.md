@@ -260,6 +260,15 @@ Dropdown lists remain in `practice_configs`.
   - Applied previously missing additive migrations on production (`tasks` category/FY/assignment_title/estimated_fee + nullable `client_id`; `clients` partner contact and portal credential columns).
   - Changed `debtor_records.client_id` FK from `ON DELETE CASCADE` to `ON DELETE SET NULL` (deleting a client never wipes receivable balances), added `ON DELETE SET NULL` on `tickets.assigned_staff_id` and `tickets.logged_by_staff_id`, revoked `anon` privileges on `master_data_records`, and restricted `master_data_records` `DELETE` to `is_admin()`.
 
+## 6i. Multi-year longevity & scaling pass (19 Dec 2026)
+
+* **Removed the 1,000-row PostgREST ceiling (`dbSyncService.ts`):** Added `fetchAllRows()` paging via `.range()` with stable `id` tie-breakers for `clients`, `tasks`, `itr_filings`, `debtor_records`, `office_billings`, `gst_returns`, `tickets`, and `master_data_records`. Previously, tables silently stopped returning rows past 1,000 (~9 months of monthly GST tasks).
+* **No more transient lockout / debtor wipe:** `fetchProfilesFromDb` and `fetchDebtorsFromDb` throw on real DB/network errors instead of returning `[]` (so a brief blip never locks out an admin as "inactive" or creates fake 0-balance debtors).
+* **Eliminated hardcoded years & fake placeholders (`utils/date.ts`):** Added IST `currentFyRange()` and `fyToAyLabel()` helpers and removed hardcoded `2025-26`, `2026-27`, `Aug/Sep/Oct 2026`, `Dec 2026`, `"October filings"`, `2026-11-16`, `2026-01-01`, fake PAN `AABCA0000A`, and fake phone `+91 98200 00000` across `App.tsx`, `ComplianceTaskManager`, `GSTComplianceTracker`, `StaffWorkloadView`, `OtherAssignmentsManager`, `OverviewStats`, `InvoicesManager`, `ITRFilingsManager`, `WhatsAppModal`, and `dbSyncService`.
+* **10-year auto-rollover guard:** `autoAdvanceDebtorsToIST` bumped from 24 to 120 months; `OtherAssignmentsManager` page-size selector now includes `50`.
+* **Master Data import fixed:** Rendered the missing hidden `<input type="file" ref={fileRef} />` in `MasterDataManager.tsx` so `Import Excel` works; `masterDataWorkbook.ts` matches exact column headers before substring fallback (prevents `Company` matching `pan`), parses `(5,000)` accounting negatives, and stamps each imported sheet with the period key matching its own cadence.
+* **Edge Function & sign-out hardening:** `admin-users` matches profiles by `auth_user_id` on create (with orphan cleanup on failure), requires an explicit boolean on `set_status` (updating `profiles` before banning Auth), and clears `tickets.logged_by_staff_id` on delete. `App.tsx` clears all in-memory data arrays on sign-out and awaits the sign-out audit log.
+
 ## 7. Known gaps / next steps
 * Bulk delete, and undo for deletes (use Archive when in doubt).
 * `src/utils/whatsapp.ts`: only `sendToGroup` is used; the other helpers are unused.

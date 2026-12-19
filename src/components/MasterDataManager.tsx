@@ -523,6 +523,13 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
       </MetricGrid>
 
       {/* Main Editable Table */}
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".xlsx,.xls"
+        className="hidden"
+        onChange={(e) => handleFileChange(e.target.files?.[0])}
+      />
       <TableCard
         toolbar={
           <Toolbar>

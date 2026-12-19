@@ -11,7 +11,7 @@ interface StaffWorkloadViewProps {
 
 export const StaffWorkloadView: React.FC<StaffWorkloadViewProps> = ({ staffList, tasks, onSelectStaff }) => (
   <Card className="overflow-hidden">
-    <CardHeader title="Team workload" description={`${staffList.length} members · October filings`} />
+    <CardHeader title="Team workload" description={`${staffList.length} members · ${tasks.length} active filings`} />
     <table className="data-table">
       <thead>
         <tr>

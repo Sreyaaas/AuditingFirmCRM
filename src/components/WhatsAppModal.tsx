@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Send, Copy, Check, MessageSquare, Users } from 'lucide-react';
 import { Button, Field, Input, Label, Modal, Segmented, Textarea, formatINR, cn } from './ui';
 import { sendToGroup, cleanWhatsAppPhone, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
+import { currentFyRange } from '../utils/date';
 import { MonthlyTask, ITRFiling, StaffTicket, DebtorRecord, GSTComplianceItem, Client } from '../types/crm';
 import { SelectRecipientModal } from './SelectRecipientModal';
 import { 
@@ -118,7 +119,7 @@ const WhatsAppModalForm: React.FC<WhatsAppModalProps> = ({
       text: renderTemplate(storedTemplates.paymentReminder, {
         clientName: tradeName,
         amount: (debtor.currentBalance ?? debtor.outstandingBalance ?? 0).toLocaleString('en-IN'),
-        period: 'FY 2026-27',
+        period: currentFyRange().fyLabel,
         dueDate: 'Immediate',
         upiId: profile.upiId,
         arn: '',

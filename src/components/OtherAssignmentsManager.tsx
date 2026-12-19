@@ -13,6 +13,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import { Client, MonthlyTask, StaffMember, FilingStatus } from '../types/crm';
+import { currentFyRange } from '../utils/date';
 import {
   Avatar,
   Badge,
@@ -108,7 +109,7 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
         }
       }
       if (fyFilter !== 'all') {
-        const taskFY = task.financialYear || '2026-27';
+        const taskFY = task.financialYear || currentFyRange().fy;
         if (taskFY !== fyFilter) return false;
       }
       if (searchQuery.trim()) {
@@ -264,6 +265,7 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
                   <option value="5">5 / page</option>
                   <option value="10">10 / page</option>
                   <option value="25">25 / page</option>
+                  <option value="50">50 / page</option>
                 </Select>
               </div>
             </div>
@@ -381,7 +383,7 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
                     {/* Financial Year */}
                     <td className="text-center">
                       <span className="font-mono text-xs px-2 py-0.5 rounded bg-subtle border border-line text-fg font-medium">
-                        {task.financialYear || '2026-27'}
+                        {task.financialYear || currentFyRange().fy}
                       </span>
                     </td>
 

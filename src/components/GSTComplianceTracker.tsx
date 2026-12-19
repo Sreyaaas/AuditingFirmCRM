@@ -199,9 +199,11 @@ export const GSTComplianceTracker: React.FC<GSTComplianceTrackerProps> = ({
               </Select>
               <Select value={monthFilter} onChange={(e) => setMonthFilter(e.target.value)} className="h-7 text-xs w-auto">
                 <option value="all">All periods</option>
-                <option value="October 2026">October 2026</option>
-                <option value="September 2026">September 2026</option>
-                <option value="August 2026">August 2026</option>
+                {Array.from(new Set(complianceItems.map((i) => i.filingMonth).filter(Boolean))).map((period) => (
+                  <option key={period} value={period}>
+                    {period}
+                  </option>
+                ))}
               </Select>
               {!activeStaffMember && (
                 <Select value={staffFilter} onChange={(e) => setStaffFilter(e.target.value)} className="h-7 text-xs w-auto">

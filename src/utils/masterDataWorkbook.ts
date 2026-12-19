@@ -11,9 +11,13 @@ export interface ParsedMasterSheet {
 const num = (v: unknown): number => {
   if (typeof v === 'number' && !Number.isNaN(v)) return v;
   if (typeof v === 'string') {
-    const cleaned = v.replace(/[₹,\s]/g, '').trim();
+    const trimmed = v.trim();
+    const isParenNeg = /^\(.*\)$/.test(trimmed);
+    const cleaned = trimmed.replace(/[₹,\s()]/g, '');
+    if (!cleaned || cleaned === '-') return 0;
     const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : 0;
+    if (!Number.isFinite(parsed)) return 0;
+    return isParenNeg ? -Math.abs(parsed) : parsed;
   }
   return 0;
 };
@@ -22,9 +26,17 @@ const str = (v: unknown): string => (v == null ? '' : String(v).trim());
 
 const findCol = (headers: string[], candidates: string[]): number => {
   const norm = headers.map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  // Pass 1: exact matches across all candidates first (prevents 'company' matching 'pan')
   for (const c of candidates) {
     const target = c.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const idx = norm.findIndex((h) => h === target || h.includes(target));
+    const idx = norm.findIndex((h) => h === target);
+    if (idx >= 0) return idx;
+  }
+  // Pass 2: substring fallback for longer tokens only (>= 4 chars)
+  for (const c of candidates) {
+    const target = c.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (target.length < 4) continue;
+    const idx = norm.findIndex((h) => h.includes(target));
     if (idx >= 0) return idx;
   }
   return -1;
@@ -187,6 +199,15 @@ export async function parseMasterDataWorkbook(
         multiBlockMode
       );
 
+      // Stamp each sheet with the period key matching its own category cadence
+      // so monthly sheets don't get stamped 'FY 2026-27' and vanish.
+      const catCadence = getTabConfig(category).cadence;
+      const activeIsFy = /^FY\s/i.test(activePeriod);
+      const recordPeriod =
+        catCadence === 'monthly'
+          ? (activeIsFy ? defaultPeriodForCadence('monthly') : activePeriod)
+          : (activeIsFy ? activePeriod : defaultPeriodForCadence(catCadence));
+
       const records: MasterDataRecord[] = rawBlockRows.map((item, idx) => ({
         id: `md-${category}-${Date.now()}-${b}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         category,
@@ -198,8 +219,8 @@ export async function parseMasterDataWorkbook(
         email: item.email,
         reference: item.reference,
         natureOfService: item.natureOfService,
-        effectiveFrom: activePeriod,
-        periodValues: { [activePeriod]: item.periodVal },
+        effectiveFrom: recordPeriod,
+        periodValues: { [recordPeriod]: item.periodVal },
         updatedAt: new Date().toISOString(),
       }));
 

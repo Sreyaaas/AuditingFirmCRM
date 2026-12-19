@@ -15,6 +15,7 @@ import { MonthlyTask, StaffMember, FilingStatus } from '../types/crm';
 import { Trash2, Pencil } from 'lucide-react';
 import { Avatar, Badge, Button, ConfirmDialog, EmptyState, Field, IconButton, Input, Menu, Modal, PageHeader, Pagination, SearchInput, Select, TableCard, Tabs, Tone, cn, nameInitials, type SectionId } from './ui';
 import { useResponsivePageSize } from '../hooks/useResponsivePageSize';
+import { currentMonthKey, monthLabel } from '../utils/debtors';
 
 interface ComplianceTaskManagerProps {
   tasks: MonthlyTask[];
@@ -396,7 +397,11 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
                 size="md"
                 icon={CalendarPlus}
                 onClick={() => {
-                  setGenPeriod(selectedPeriod !== 'All Months' ? selectedPeriod : (periods[periods.length - 1] || 'Dec 2026'));
+                  setGenPeriod(
+                    selectedPeriod !== 'All Months'
+                      ? selectedPeriod
+                      : (periods.filter((p) => p !== 'All Months').slice(-1)[0] || monthLabel(currentMonthKey(), true))
+                  );
                   setIsGenerateOpen(true);
                 }}
               >

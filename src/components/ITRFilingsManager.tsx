@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { MessageSquare, ArrowUpRight, Plus, FileCheck, Trash2, Pencil } from 'lucide-react';
 import { ITRFiling, StaffMember, ITRStatus, EntityType, Client } from '../types/crm';
 import { Avatar, Button, ConfirmDialog, EmptyState, Field, IconButton, Input, Label, Metric, MetricGrid, Modal, PageHeader, Pagination, SearchInput, Segmented, Select, TableCard, Tabs, Toolbar, cn, formatINR, nameInitials } from './ui';
+import { currentFyRange, localIsoDate } from '../utils/date';
 
 interface ITRFilingsManagerProps {
   itrFilings: ITRFiling[];
@@ -54,7 +55,7 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
   onEditITR,
   onAddITR,
   onAddNewTask,
-  assessmentYear = 'AY 2026-27',
+  assessmentYear = currentFyRange().prevAyLabel,
   dueSoonDays = 10,
 }) => {
   const [internalPillarTab, setInternalPillarTab] = useState<string>('All');
@@ -93,7 +94,7 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
   const [formEntityType, setFormEntityType] = useState<EntityType>('Private Limited');
   const [formITRForm, setFormITRForm] = useState<'ITR-1' | 'ITR-2' | 'ITR-3' | 'ITR-4' | 'ITR-5' | 'ITR-6'>('ITR-6');
   const [formAY, setFormAY] = useState(assessmentYear);
-  const [formDueDate, setFormDueDate] = useState('2026-11-16');
+  const [formDueDate, setFormDueDate] = useState(() => localIsoDate());
   const [formIsRefund, setFormIsRefund] = useState(false);
   const [formTaxAmount, setFormTaxAmount] = useState('25000');
   const [formRegime, setFormRegime] = useState<'New Regime (115BAC)' | 'Old Regime'>('New Regime (115BAC)');
@@ -366,18 +367,18 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
     const newRecord: Omit<ITRFiling, 'id' | 'lastActivity'> = {
       clientId: formClientId,
       clientName: formClientName.trim(),
-      pan: formPAN.trim().toUpperCase() || 'AABCA0000A',
+      pan: formPAN.trim().toUpperCase(),
       entityType: formEntityType,
       itrForm: formITRForm,
       assessmentYear: formAY,
-      financialYear: 'FY 2025-26',
+      financialYear: currentFyRange().prevFyLabel,
       assignedStaffId: formStaffId,
       status: formStatus,
       dueDate: formDueDate,
       regime: formRegime,
       taxLiabilityOrRefund: finalTaxPosition,
-      acknowledgmentNo: formStatus === 'Filed & e-Verified' ? (formAckNo || `ACK982${Math.floor(100000000 + Math.random() * 900000000)}`) : undefined,
-      phone: formPhone.trim() || '+91 98200 00000',
+      acknowledgmentNo: formStatus === 'Filed & e-Verified' ? (formAckNo.trim() || undefined) : undefined,
+      phone: formPhone.trim(),
     };
 
     if (onAddITR) {
@@ -389,7 +390,7 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
     setFormClientId('');
     setFormPAN('');
     setFormTaxAmount('25000');
-    setFormDueDate('2026-11-16');
+    setFormDueDate(localIsoDate());
   };
 
   // Submit Ack Modal
@@ -459,7 +460,7 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
         <Metric
           label="Total returns"
           value={itrFilings.length}
-          hint="AY 2026–27"
+          hint={assessmentYear}
           onClick={() => {
             setPriorityFilter('all');
             setStatusFilter('all');

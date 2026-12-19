@@ -1,5 +1,25 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
-import { localIsoDate } from '../utils/date';
+import { currentFyRange, localIsoDate } from '../utils/date';
+
+const POSTGREST_PAGE_SIZE = 1000;
+
+/**
+ * Fetches every row across PostgREST pages so tables never silently stop at 1,000 rows
+ * as the firm accumulates years of clients, tasks, invoices, and Master Data.
+ */
+async function fetchAllRows<T = any>(
+  buildPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
+): Promise<{ data: T[]; error: any }> {
+  const all: T[] = [];
+  for (let from = 0; ; from += POSTGREST_PAGE_SIZE) {
+    const { data, error } = await buildPage(from, from + POSTGREST_PAGE_SIZE - 1);
+    if (error) return { data: [], error };
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < POSTGREST_PAGE_SIZE) break;
+  }
+  return { data: all, error: null };
+}
 
 const quotePostgrestVal = (val: string): string =>
   `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -259,17 +279,18 @@ export const fetchProfilesFromDb = async (): Promise<UserProfile[]> => {
     return readLocalListOrSeed('shameer_crm_profiles_local', SAMPLE_PROFILES);
   }
 
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .order('name', { ascending: true });
+
+  if (error || !data) {
+    console.error('Load failed (profiles):', error?.message);
+    // Throw instead of returning [] so a transient blip never locks out active admins.
+    throw new Error(error?.message || 'Could not load staff profiles.');
+  }
+
   try {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .order('name', { ascending: true });
-
-    if (error || !data) {
-      console.error('Load failed (shameer_crm_profiles_local):', error?.message);
-      return [];
-    }
-
     const mapped: UserProfile[] = data.map((row: any) => ({
       id: row.id,
       name: row.name,
@@ -278,7 +299,7 @@ export const fetchProfilesFromDb = async (): Promise<UserProfile[]> => {
       designation: row.designation || 'Staff Practitioner',
       phone: row.phone || '',
       status: row.status || 'Active',
-      joinedDate: row.joined_date || row.created_at?.slice(0, 10) || '2026-01-01',
+      joinedDate: row.joined_date || row.created_at?.slice(0, 10) || localIsoDate(),
       assignedClientsCount: 0,
       assignedTasksCount: 0,
       completedThisMonth: 0,
@@ -376,12 +397,16 @@ export const fetchClientsFromDb = async (): Promise<Client[]> => {
   }
 
   try {
-    const { data, error } = await supabase
-      .from('clients')
-      .select('*')
-      .order('client_code', { ascending: true });
+    const { data, error } = await fetchAllRows((from, to) =>
+      supabase
+        .from('clients')
+        .select('*')
+        .order('client_code', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    );
 
-    if (error || !data) {
+    if (error) {
       console.error('Load failed (shameer_crm_clients_local):', error?.message);
       return [];
     }
@@ -578,12 +603,16 @@ export const fetchTasksFromDb = async (): Promise<MonthlyTask[]> => {
   }
 
   try {
-    const { data, error } = await supabase
-      .from('tasks')
-      .select('*, clients(name, trade_name, gstin)')
-      .order('due_date', { ascending: true });
+    const { data, error } = await fetchAllRows((from, to) =>
+      supabase
+        .from('tasks')
+        .select('*, clients(name, trade_name, gstin)')
+        .order('due_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    );
 
-    if (error || !data) {
+    if (error) {
       console.error('Load failed (tasks):', error?.message);
       return [];
     }
@@ -850,12 +879,16 @@ export const fetchItrFilingsFromDb = async (): Promise<ITRFiling[]> => {
   }
 
   try {
-    const { data, error } = await supabase
-      .from('itr_filings')
-      .select('*, clients(name, trade_name, entity_type)')
-      .order('due_date', { ascending: true });
+    const { data, error } = await fetchAllRows((from, to) =>
+      supabase
+        .from('itr_filings')
+        .select('*, clients(name, trade_name, entity_type)')
+        .order('due_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    );
 
-    if (error || !data) {
+    if (error) {
       console.error('Load failed (itr_filings):', error?.message);
       return [];
     }
@@ -868,7 +901,7 @@ export const fetchItrFilingsFromDb = async (): Promise<ITRFiling[]> => {
       entityType: row.clients?.entity_type || 'Private Limited',
       itrForm: row.itr_form,
       assessmentYear: row.assessment_year,
-      financialYear: row.financial_year || 'FY 2025-26',
+      financialYear: row.financial_year || currentFyRange().prevFyLabel,
       assignedStaffId: row.assigned_staff_id || 'staff-ameen',
       status: row.status as ITRStatus,
       dueDate: row.due_date,
@@ -1035,12 +1068,20 @@ const ledgerFromRow = (row: any): DebtorMonth[] => {
 export const fetchDebtorsFromDb = async (): Promise<DebtorRecord[]> => {
   if (!isSupabaseConfigured()) return readLocalList(DEBTORS_LOCAL_KEY, SAMPLE_DEBTORS);
 
+  const { data, error } = await fetchAllRows((from, to) =>
+    supabase
+      .from('debtor_records')
+      .select('*')
+      .order('s_no', { ascending: true, nullsFirst: false })
+      .order('id', { ascending: true })
+      .range(from, to)
+  );
+  if (error) {
+    console.error('Load failed (debtor_records):', error?.message);
+    // Throw instead of returning [] so a transient failure never triggers fake 0-balance syncs.
+    throw new Error(error?.message || 'Could not load debtor accounts.');
+  }
   try {
-    const { data, error } = await supabase.from('debtor_records').select('*').order('s_no', { ascending: true, nullsFirst: false });
-    if (error || !data) {
-      console.error('Load failed (debtor_records):', error?.message);
-      return [];
-    }
     return data.map((row: any, idx: number) =>
       recalcDebtor({
         sNo: row.s_no || idx + 1,
@@ -1229,8 +1270,16 @@ export const importDebtorWorkbookToDb = async (
 export const fetchBillingsFromDb = async (): Promise<OfficeBillingEntry[]> => {
   if (!isSupabaseConfigured()) return readLocalList(BILLINGS_LOCAL_KEY, SAMPLE_BILLINGS);
   try {
-    const { data, error } = await supabase.from('office_billings').select('*').order('period', { ascending: false }).order('serial_no', { ascending: true });
-    if (error || !data) {
+    const { data, error } = await fetchAllRows((from, to) =>
+      supabase
+        .from('office_billings')
+        .select('*')
+        .order('period', { ascending: false })
+        .order('serial_no', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    );
+    if (error) {
       console.error('Load failed (office_billings):', error?.message);
       return [];
     }
@@ -1395,8 +1444,15 @@ export const withGstPriority = (item: GSTComplianceItem, dueSoonDays = 2): GSTCo
 export const fetchGstReturnsFromDb = async (): Promise<GSTComplianceItem[]> => {
   if (!isSupabaseConfigured()) return readLocalList(GST_LOCAL_KEY, SAMPLE_GST_RETURNS).map((i) => withGstPriority(i));
   try {
-    const { data, error } = await supabase.from('gst_returns').select('*').order('due_date', { ascending: true });
-    if (error || !data) {
+    const { data, error } = await fetchAllRows((from, to) =>
+      supabase
+        .from('gst_returns')
+        .select('*')
+        .order('due_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    );
+    if (error) {
       console.error('Load failed (gst_returns):', error?.message);
       return [];
     }
@@ -1451,12 +1507,16 @@ export const fetchTicketsFromDb = async (): Promise<StaffTicket[]> => {
   }
 
   try {
-    const { data, error } = await supabase
-      .from('tickets')
-      .select('*, clients(trade_name)')
-      .order('created_at', { ascending: false });
+    const { data, error } = await fetchAllRows((from, to) =>
+      supabase
+        .from('tickets')
+        .select('*, clients(trade_name)')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, to)
+    );
 
-    if (error || !data) {
+    if (error) {
       console.error('Load failed (shameer_crm_tickets_local):', error?.message);
       return [];
     }
@@ -1822,11 +1882,15 @@ const writeMasterLocal = (records: MasterDataRecord[]) => {
 export const fetchMasterDataFromDb = async (): Promise<MasterDataRecord[]> => {
   if (!isSupabaseConfigured()) return readMasterLocal();
   try {
-    const { data, error } = await supabase
-      .from('master_data_records')
-      .select('*')
-      .order('client_name', { ascending: true });
-    if (error || !data) {
+    const { data, error } = await fetchAllRows((from, to) =>
+      supabase
+        .from('master_data_records')
+        .select('*')
+        .order('client_name', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    );
+    if (error) {
       console.warn('Load master_data_records fallback to local:', error?.message);
       return readMasterLocal();
     }

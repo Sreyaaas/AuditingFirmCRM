@@ -365,7 +365,7 @@ export const autoAdvanceDebtorsToIST = (
 
   let nextList = records;
   let guard = 0;
-  while (latest < currentKey && guard < 24) {
+  while (latest < currentKey && guard < 120) {
     latest = nextMonthKey(latest);
     nextList = startMonth(nextList, latest);
     guard++;

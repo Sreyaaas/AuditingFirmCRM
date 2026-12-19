@@ -71,7 +71,7 @@ Deno.serve(async (req) => {
       });
       if (error || !created.user) return json({ error: error?.message ?? 'Could not create user' }, 400);
 
-      // The database trigger has already created (or linked) a profile; set its details.
+      // Match by auth_user_id (unique, case-insensitive safe) instead of email string.
       const { data: profile, error: pErr } = await admin
         .from('profiles')
         .update({
@@ -85,10 +85,13 @@ Deno.serve(async (req) => {
           auth_user_id: created.user.id,
           updated_at: new Date().toISOString(),
         })
-        .eq('email', email)
+        .eq('auth_user_id', created.user.id)
         .select('*')
         .single();
-      if (pErr) return json({ error: pErr.message }, 400);
+      if (pErr) {
+        await admin.auth.admin.deleteUser(created.user.id).catch(() => {});
+        return json({ error: pErr.message }, 400);
+      }
       return json({ profile });
     }
 
@@ -103,17 +106,25 @@ Deno.serve(async (req) => {
     }
 
     case 'set_status': {
-      const active = Boolean(body.active);
+      if (typeof body.active !== 'boolean') {
+        return json({ error: 'Explicit boolean "active" flag is required' }, 400);
+      }
+      const active = body.active;
       const profileId = String(body.profileId);
       if (profileId === caller.id && !active) return json({ error: 'You cannot deactivate your own account' }, 400);
       const authId = await findAuthId(profileId);
+      const { data: updated, error: pErr } = await admin
+        .from('profiles')
+        .update({ status: active ? 'Active' : 'Inactive', updated_at: new Date().toISOString() })
+        .eq('id', profileId)
+        .select('id');
+      if (pErr) return json({ error: pErr.message }, 400);
+      if (!updated || updated.length === 0) return json({ error: 'Profile not found' }, 404);
       if (authId) {
         // A ban blocks sign-in and token refresh immediately.
         const { error } = await admin.auth.admin.updateUserById(authId, { ban_duration: active ? 'none' : '876000h' });
         if (error) return json({ error: error.message }, 400);
       }
-      const { error: pErr } = await admin.from('profiles').update({ status: active ? 'Active' : 'Inactive', updated_at: new Date().toISOString() }).eq('id', profileId);
-      if (pErr) return json({ error: pErr.message }, 400);
       return json({ ok: true });
     }
 
@@ -126,6 +137,7 @@ Deno.serve(async (req) => {
       await admin.from('tasks').update({ assigned_staff_id: null }).eq('assigned_staff_id', profileId);
       await admin.from('itr_filings').update({ assigned_staff_id: null }).eq('assigned_staff_id', profileId);
       await admin.from('tickets').update({ assigned_staff_id: null }).eq('assigned_staff_id', profileId);
+      await admin.from('tickets').update({ logged_by_staff_id: null }).eq('logged_by_staff_id', profileId);
       const { error: pErr } = await admin.from('profiles').delete().eq('id', profileId);
       if (pErr) return json({ error: pErr.message }, 400);
       if (authId) {

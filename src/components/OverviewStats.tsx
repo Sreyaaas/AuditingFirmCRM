@@ -8,6 +8,7 @@ import {
 } from '../types/crm';
 import { ArrowRight, CheckCircle2, Wallet, ListChecks, FileText, CalendarClock, FileClock } from 'lucide-react';
 import { Avatar, Badge, Button, Card, CardHeader, Metric, MetricGrid, PageHeader, Pagination, Progress, Tone, cn, formatDate } from './ui';
+import { currentFyRange, fyToAyLabel } from '../utils/date';
 
 interface OverviewStatsProps {
   currentUser: UserProfile;
@@ -180,7 +181,7 @@ export const OverviewStats: React.FC<OverviewStatsProps> = ({
             tone: 'warning' as Tone,
             title: `${itrPendingCount} ${itrPendingCount === 1 ? 'annual ITR filing' : 'annual ITR filings'} pending`,
             tag: <Badge tone="warning">ITR</Badge>,
-            meta: `${relevantItr.filter((i) => i.status !== 'Filed & e-Verified').map((i) => i.clientName).slice(0, 3).join(', ')}${relevantItr.filter((i) => i.status !== 'Filed & e-Verified').length > 3 ? '…' : ''} · AY ${financialYear || '2026-27'}`,
+            meta: `${relevantItr.filter((i) => i.status !== 'Filed & e-Verified').map((i) => i.clientName).slice(0, 3).join(', ')}${relevantItr.filter((i) => i.status !== 'Filed & e-Verified').length > 3 ? '…' : ''} · ${fyToAyLabel(financialYear || currentFyRange().prevFyLabel)}`,
             action: 'Open ITR',
             onClick: () => onNavigateTab('itr'),
           },
