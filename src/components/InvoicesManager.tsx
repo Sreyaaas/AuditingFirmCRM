@@ -50,7 +50,7 @@ import { useResponsivePageSize } from '../hooks/useResponsivePageSize';
 import { cleanWhatsAppPhone, sendToGroup, sendToIndividual, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
 import { SelectRecipientModal } from './SelectRecipientModal';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
-import { findDebtorForBilling, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf } from '../utils/debtors';
+import { currentMonthKey as istMonthKey, findDebtorForBilling, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf } from '../utils/debtors';
 import { exportBatchInvoicesPdf } from '../utils/invoicePdf';
 import { FirmProfileSettings } from '../services/firmConfigService';
 import { localIsoDate } from '../utils/date';
@@ -176,9 +176,9 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
     const totalOutstanding = billings.reduce((sum, b) => sum + invoiceBalanceDueOf(b), 0);
 
     const syncedCount = billings.filter((b) => b.oneDriveSynced).length;
-    const currentMonthKey = new Date().toISOString().slice(0, 7);
+    const currentMonth = istMonthKey();
     const thisMonthBilled = billings
-      .filter((b) => b.period === currentMonthKey || b.date?.startsWith(currentMonthKey))
+      .filter((b) => b.period === currentMonth || b.date?.startsWith(currentMonth))
       .reduce((sum, b) => sum + invoiceTotalOf(b), 0);
 
     return {
@@ -372,7 +372,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
       clientName: matchedClient?.tradeName || item.clientName,
       natureOfService: desc,
       filingMonth: item.period,
-      period: item.period.slice(0, 7) || new Date().toISOString().slice(0, 7),
+      period: /^\d{4}-\d{2}/.test(item.period) ? item.period.slice(0, 7) : istMonthKey(),
       professionalIncome: fee,
       oopExpenses: 0,
       billingStatus: 'Billed',
@@ -455,36 +455,50 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
 
   // Quick WhatsApp share from billing record
   const handleWhatsApp = (entry: OfficeBillingEntry, forceGroup = false) => {
+    const en = (entry.clientName || '').trim().toLowerCase();
     const matchedClient = clients.find(
       (c) =>
-        c.tradeName.toLowerCase() === entry.clientName.toLowerCase() ||
-        c.name.toLowerCase() === entry.clientName.toLowerCase()
+        (entry.clientId && c.id === entry.clientId) ||
+        (en && (c.tradeName || '').trim().toLowerCase() === en) ||
+        (en && (c.name || '').trim().toLowerCase() === en)
     );
     const carried = Math.max(0, Number(entry.previousOutstanding) || 0);
-    const total = (Number(entry.professionalIncome) || 0) + (Number(entry.oopExpenses) || 0) + carried;
-    let advance = Number(entry.advanceReceived) || 0;
-    if (!advance && entry.invoiceNumber) {
+    const invoiceAmt = invoiceTotalOf(entry);
+    const total = invoiceAmt + carried;
+    let advance =
+      entry.advanceReceived !== undefined && entry.advanceReceived !== null
+        ? Number(entry.advanceReceived) || 0
+        : 0;
+    if (
+      (entry.advanceReceived === undefined || entry.advanceReceived === null) &&
+      entry.invoiceNumber
+    ) {
       try {
         const metaRaw = localStorage.getItem(`inv_meta_${entry.invoiceNumber}`);
         if (metaRaw) advance = Number(JSON.parse(metaRaw)?.advanceReceived) || 0;
       } catch {}
     }
-    const netPayable = Math.max(0, total - advance);
+    const paid = invoicePaidOf(entry);
+    const netPayable = Math.max(0, total - advance - paid);
+    const bankLines = [
+      firmProfile?.bankName ? `Bank: ${firmProfile.bankName}` : '',
+      firmProfile?.accountNumber ? `A/c No: ${firmProfile.accountNumber}` : '',
+      firmProfile?.ifscCode ? `IFSC: ${firmProfile.ifscCode}` : '',
+      firmProfile?.upiId ? `UPI: ${firmProfile.upiId}` : '',
+    ].filter(Boolean);
 
-    const msg = `*INVOICE — SHAMEER & ASSOCIATES*\n` +
+    const msg = `*INVOICE — ${(firmProfile?.legalName || 'SHAMEER & ASSOCIATES').toUpperCase()}*\n` +
       `*Invoice No:* ${entry.invoiceNumber || 'SA/' + entry.serialNo}\n` +
       `*Date:* ${entry.date ? formatDate(entry.date) : 'Recent'}\n` +
       `*Billed To:* ${entry.clientName}\n\n` +
       `*Professional Service:* ${entry.natureOfService}\n` +
-      (carried > 0 ? `*Previous Outstanding:* ₹${carried.toLocaleString('en-IN')}\n` : '') +
-      (advance > 0 ? `*Subtotal:* ₹${total.toLocaleString('en-IN')}\n*Less Advance Received:* -₹${advance.toLocaleString('en-IN')}\n` : '') +
-      `*Amount Payable:* ₹${netPayable.toLocaleString('en-IN')}\n\n` +
-      `*Payment Details:*\n` +
-      `Bank: IDFC FIRST Bank\n` +
-      `A/c No: 10271724633\n` +
-      `IFSC: IDFB0080732\n` +
-      `UPI: shameerandassociates@idfcbank\n\n` +
-      `Thank you,\n*Shameer & Associates* | Accountants and Practitioners`;
+      (carried > 0 ? `*Current Invoice:* ₹${invoiceAmt.toLocaleString('en-IN')}\n*Previous Outstanding:* +₹${carried.toLocaleString('en-IN')}\n` : '') +
+      ((advance > 0 || paid > 0) ? `*Subtotal:* ₹${total.toLocaleString('en-IN')}\n` : '') +
+      (advance > 0 ? `*Less Advance Received:* -₹${advance.toLocaleString('en-IN')}\n` : '') +
+      (paid > 0 ? `*Less Payment Received:* -₹${paid.toLocaleString('en-IN')}\n` : '') +
+      `*Amount Payable:* ₹${netPayable.toLocaleString('en-IN')}\n` +
+      (bankLines.length > 0 ? `\n*Payment Details:*\n${bankLines.join('\n')}\n` : '') +
+      `\nThank you,\n*${firmProfile?.legalName || 'Shameer & Associates'}* | Accountants and Practitioners`;
 
     if (forceGroup) {
       sendToGroup(msg);
@@ -695,11 +709,11 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                   checked={
                     paginatedBillings.length > 0 &&
                     paginatedBillings.every((b, idx) =>
-                      selectedInvoiceIds.includes(b.id || `${b.period}-${b.serialNo}-${idx}`)
+                      selectedInvoiceIds.includes(b.id || `${b.period}-${b.serialNo}-${(page - 1) * pageSize + idx}`)
                     )
                   }
                   onChange={() => {
-                    const pageKeys = paginatedBillings.map((b, idx) => b.id || `${b.period}-${b.serialNo}-${idx}`);
+                    const pageKeys = paginatedBillings.map((b, idx) => b.id || `${b.period}-${b.serialNo}-${(page - 1) * pageSize + idx}`);
                     const allSelected = pageKeys.length > 0 && pageKeys.every((k) => selectedInvoiceIds.includes(k));
                     if (allSelected) {
                       setSelectedInvoiceIds((prev) => prev.filter((id) => !pageKeys.includes(id)));
@@ -751,7 +765,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
               </tr>
             ) : (
               paginatedBillings.map((b, idx) => {
-                const rowKey = b.id || `${b.period}-${b.serialNo}-${idx}`;
+                const rowKey = b.id || `${b.period}-${b.serialNo}-${(page - 1) * pageSize + idx}`;
                 const rowNum = (page - 1) * pageSize + idx + 1;
                 const carried = Math.max(0, Number(b.previousOutstanding) || 0);
                 const invoiceAmt = invoiceTotalOf(b);

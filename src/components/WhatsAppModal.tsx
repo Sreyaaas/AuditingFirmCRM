@@ -51,8 +51,8 @@ const WhatsAppModalForm: React.FC<WhatsAppModalProps> = ({
 
   const clientName = client?.name || gstItem?.clientName || task?.clientName || itrFiling?.clientName || debtor?.clientName || ticket?.clientName || 'Client';
   const tradeName = client?.tradeName || gstItem?.tradeName || task?.tradeName || debtor?.tradeName || ticket?.tradeName || clientName;
-  const rawPhone = initialPhone || client?.phone || gstItem?.phone || task?.phone || itrFiling?.phone || debtor?.phone || ticket?.callerPhone || '+91 98200 00000';
-  const cleanPhone = toWhatsAppNumber(rawPhone, countryCode);
+  const rawPhone = initialPhone || client?.phone || gstItem?.phone || task?.phone || itrFiling?.phone || debtor?.phone || ticket?.callerPhone || '';
+  const cleanPhone = rawPhone ? toWhatsAppNumber(rawPhone, countryCode) : '';
 
   const matchedClient =
     client ||
@@ -87,7 +87,7 @@ const WhatsAppModalForm: React.FC<WhatsAppModalProps> = ({
     {
       id: 'tax_confirmation',
       label: 'Tax Approval',
-      text: `Hello ${tradeName},\n\nYour ${task?.filingType || 'tax return'} computation for ${task?.period || 'AY 2026-27'} is ready for approval.\n\nNet Tax Payable: ₹${task?.taxPayable ? task.taxPayable.toLocaleString('en-IN') : '14,250'}\nCutoff Date: ${task?.dueDate || 'Upcoming'}\n\nPlease reply with your confirmation so we can generate the challan and proceed with portal submission.\n\nRegards,\n${staffName}\nShameer & Associates`,
+      text: `Hello ${tradeName},\n\nYour ${task?.filingType || 'tax return'} computation${task?.period ? ` for ${task.period}` : ''} is ready for approval.\n\n${task?.taxPayable !== undefined ? `Net Tax Payable: ₹${Number(task.taxPayable).toLocaleString('en-IN')}\n` : ''}Cutoff Date: ${task?.dueDate || 'Upcoming'}\n\nPlease reply with your confirmation so we can generate the challan and proceed with portal submission.\n\nRegards,\n${staffName}\nShameer & Associates`,
     },
     {
       id: 'deadline_alert',
@@ -265,7 +265,8 @@ Shameer & Associates`,
 
   const handleOpenWhatsApp = (targetPhone?: string) => {
     const dest = targetPhone || phone;
-    const clean = cleanWhatsAppPhone(dest);
+    const clean = toWhatsAppNumber(dest, countryCode) || cleanWhatsAppPhone(dest);
+    if (!clean) return;
     const encoded = encodeURIComponent(message);
     const targetUrl = `https://wa.me/${clean}?text=${encoded}`;
     window.open(targetUrl, '_blank', 'noopener,noreferrer');
@@ -288,7 +289,9 @@ Shameer & Associates`,
         ? `${gstItem.returnType} · ${gstItem.filingMonth}`
         : task
           ? `${task.filingType} · ${task.period}`
-          : `${itrFiling?.itrForm} · ${itrFiling?.assessmentYear}`;
+          : itrFiling
+            ? `${itrFiling.itrForm} · ${itrFiling.assessmentYear}`
+            : client?.entityType || client?.name || '';
 
   return (
     <Modal
@@ -403,4 +406,4 @@ Shameer & Associates`,
 
 /** Mounts only while open with a subject, so hooks never run conditionally. */
 export const WhatsAppModal: React.FC<WhatsAppModalProps> = (props) =>
-  props.isOpen && (props.task || props.itrFiling || props.debtor || props.ticket || props.gstItem) ? <WhatsAppModalForm {...props} /> : null;
+  props.isOpen && (props.client || props.task || props.itrFiling || props.debtor || props.ticket || props.gstItem) ? <WhatsAppModalForm {...props} /> : null;

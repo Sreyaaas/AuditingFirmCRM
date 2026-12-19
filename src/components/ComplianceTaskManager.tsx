@@ -143,12 +143,20 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
 
   const handlePeriodPrev = () => {
     const idx = periods.indexOf(selectedPeriod);
-    if (idx > 0) setSelectedPeriod(periods[idx - 1]);
+    if (idx > 0) {
+      setSelectedPeriod(periods[idx - 1]);
+      setCurrentPage(1);
+      setSelectedTaskIds([]);
+    }
   };
 
   const handlePeriodNext = () => {
     const idx = periods.indexOf(selectedPeriod);
-    if (idx < periods.length - 1) setSelectedPeriod(periods[idx + 1]);
+    if (idx < periods.length - 1) {
+      setSelectedPeriod(periods[idx + 1]);
+      setCurrentPage(1);
+      setSelectedTaskIds([]);
+    }
   };
 
   const matchService = (filingType: string, tab: string) => {
@@ -840,7 +848,7 @@ export const ComplianceTaskManager: React.FC<ComplianceTaskManagerProps> = ({
           <div className="space-y-4">
             <Field label="Filing period">
               <Select value={genPeriod} onChange={(e) => setGenPeriod(e.target.value)}>
-                {periods.map((p) => (
+                {periods.filter((p) => p !== 'All Months').map((p) => (
                   <option key={p} value={p}>
                     {p}
                   </option>
@@ -939,8 +947,10 @@ const EditTaskGroupModal: React.FC<{
   onSave: (task: MonthlyTask) => Promise<void> | void;
 }> = ({ tasks, staffList, onClose, onSave }) => {
   const first = tasks[0];
-  const [staffId, setStaffId] = useState(first.assignedStaffId || '');
-  const [notes, setNotes] = useState(first.notes || '');
+  const initialStaffId = first.assignedStaffId || '';
+  const initialNotes = first.notes || '';
+  const [staffId, setStaffId] = useState(initialStaffId);
+  const [notes, setNotes] = useState(initialNotes);
   const [rows, setRows] = useState(tasks.map((t) => ({ id: t.id, dueDate: t.dueDate || '', arn: t.arnNumber || '' })));
   const [saving, setSaving] = useState(false);
 
@@ -951,12 +961,14 @@ const EditTaskGroupModal: React.FC<{
     e.preventDefault();
     setSaving(true);
     try {
+      const staffChanged = staffId !== initialStaffId;
+      const notesChanged = notes.trim() !== initialNotes.trim();
       for (const t of tasks) {
         const r = rows.find((x) => x.id === t.id)!;
         const next: MonthlyTask = {
           ...t,
-          assignedStaffId: staffId,
-          notes: notes.trim() || undefined,
+          assignedStaffId: staffChanged ? staffId : t.assignedStaffId,
+          notes: notesChanged ? (notes.trim() || undefined) : t.notes,
           dueDate: r.dueDate || t.dueDate,
           arnNumber: r.arn.trim() || undefined,
         };

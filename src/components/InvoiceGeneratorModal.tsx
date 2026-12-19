@@ -29,6 +29,70 @@ import { SelectRecipientModal } from './SelectRecipientModal';
 import { findDebtorForBilling, findDebtorForClient, invoicePaidOf } from '../utils/debtors';
 import { localIsoDate } from '../utils/date';
 
+const parseDecimalText = (raw: string): number => {
+  const cleaned = raw.replace(/,/g, '').replace(/[^0-9.]/g, '');
+  if (cleaned === '' || cleaned === '.') return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+};
+
+/** Controlled decimal input that preserves trailing `.` and `.0` while typing (prevents 1000.50 → 100050). */
+const DecimalInput: React.FC<{
+  value: number;
+  onValueChange: (next: number) => void;
+  placeholder?: string;
+  className?: string;
+  plain?: boolean;
+}> = ({ value, onValueChange, placeholder = '0', className, plain = false }) => {
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState<string>(value ? String(value) : '');
+
+  useEffect(() => {
+    if (!focused) setDraft(value ? String(value) : '');
+  }, [value, focused]);
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value.replace(/,/g, '');
+    if (!/^\d*(\.\d*)?$/.test(raw)) return;
+    setDraft(raw);
+    onValueChange(parseDecimalText(raw));
+  };
+
+  if (plain) {
+    return (
+      <input
+        type="text"
+        inputMode="decimal"
+        placeholder={placeholder}
+        value={focused ? draft : value ? String(value) : ''}
+        onFocus={() => {
+          setFocused(true);
+          setDraft(value ? String(value) : '');
+        }}
+        onBlur={() => setFocused(false)}
+        onChange={handleChange}
+        className={className}
+      />
+    );
+  }
+
+  return (
+    <Input
+      type="text"
+      inputMode="decimal"
+      placeholder={placeholder}
+      value={focused ? draft : value ? String(value) : ''}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(value ? String(value) : '');
+      }}
+      onBlur={() => setFocused(false)}
+      onChange={handleChange}
+      className={className}
+    />
+  );
+};
+
 export interface InvoiceLineItem {
   id: string;
   description: string;
@@ -72,6 +136,7 @@ export interface InvoiceGeneratorModalProps {
       bankAccount?: string;
       reference?: string;
     };
+    clearPayment?: boolean;
   }) => void | Promise<void>;
 }
 
@@ -166,8 +231,12 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
     if (prefillBilling) {
       setClientName(prefillBilling.clientName);
+      const pn = (prefillBilling.clientName || '').trim().toLowerCase();
       const matchedClient = clients.find(
-        (c) => c.tradeName.toLowerCase() === prefillBilling.clientName.toLowerCase()
+        (c) =>
+          (prefillBilling.clientId && c.id === prefillBilling.clientId) ||
+          (pn && (c.tradeName || '').trim().toLowerCase() === pn) ||
+          (pn && (c.name || '').trim().toLowerCase() === pn)
       );
       if (matchedClient) {
         setSelectedClientId(matchedClient.id);
@@ -315,8 +384,14 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         setIncludeOutstanding(false);
       }
 
-      let restoredAdvance = Number(prefillBilling.advanceReceived) || 0;
-      if (!restoredAdvance && prefillBilling.invoiceNumber) {
+      let restoredAdvance =
+        prefillBilling.advanceReceived !== undefined && prefillBilling.advanceReceived !== null
+          ? Number(prefillBilling.advanceReceived) || 0
+          : 0;
+      if (
+        (prefillBilling.advanceReceived === undefined || prefillBilling.advanceReceived === null) &&
+        prefillBilling.invoiceNumber
+      ) {
         try {
           const metaRaw = localStorage.getItem(`inv_meta_${prefillBilling.invoiceNumber}`);
           if (metaRaw) {
@@ -329,7 +404,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
       const existingPaid = invoicePaidOf(prefillBilling);
       const billTot = (Number(prefillBilling.professionalIncome) || 0) + (Number(prefillBilling.oopExpenses) || 0);
-      if (existingPaid > 0 && existingPaid >= Math.max(0, billTot - restoredAdvance)) {
+      const feeDue = Math.max(0, billTot - restoredAdvance);
+      // Only default to 'full' when no carried outstanding sits unpaid on top of the fee
+      if (existingPaid > 0 && carried === 0 && existingPaid >= feeDue) {
         setSettlementMode('full');
         setPartialSpotAmount(existingPaid);
       } else if (existingPaid > 0) {
@@ -474,8 +551,8 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         ]);
       }
 
-      const balance = lookupDebtorBalance(matchedClient.id, matchedClient.tradeName) ||
-        lookupDebtorBalance(undefined, matchedClient.name);
+      const matchedDeb = findDebtorForClient(debtors, matchedClient);
+      const balance = matchedDeb ? Math.max(0, Number(matchedDeb.currentBalance) || 0) : 0;
       setDebtorBalance(balance);
       setIncludeOutstanding(balance > 0);
     }
@@ -594,7 +671,8 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   const formattedDate = useMemo(() => {
     try {
       if (!dateOfIssue) return '';
-      const d = new Date(dateOfIssue);
+      const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateOfIssue);
+      const d = iso ? new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])) : new Date(dateOfIssue);
       return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
     } catch {
       return dateOfIssue;
@@ -763,7 +841,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   });
 
   // Actions: Direct High-Resolution PDF Download
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     const element = document.getElementById('printable-invoice');
     if (!element) return;
 
@@ -777,7 +855,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
     const pdfGenerator = typeof html2pdf === 'function' ? html2pdf : (html2pdf as any)?.default;
     if (pdfGenerator) {
-      pdfGenerator().set(opt).from(element).save();
+      await pdfGenerator().set(opt).from(element).save();
     } else {
       window.print();
     }
@@ -796,7 +874,10 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
     const coverNote = `*TAX INVOICE — ${firmName.toUpperCase()}*\n` +
       `*Invoice No:* ${invoiceNumber || 'SA/0001'}\n` +
       `*Billed To:* ${clientName || 'Valued Client'}\n` +
+      `*Current Invoice:* ₹${(currentInvoiceTotal || 0).toLocaleString('en-IN')}\n` +
+      (outstandingAmount > 0 ? `*Previous Outstanding:* +₹${outstandingAmount.toLocaleString('en-IN')}\n` : '') +
       (advanceReceived > 0 ? `*Less Advance Received:* -₹${Number(advanceReceived).toLocaleString('en-IN')}\n` : '') +
+      (spotPaidAmount > 0 ? `*Less Paid on Spot:* -₹${spotPaidAmount.toLocaleString('en-IN')}\n` : '') +
       `*Total Due:* ₹${(netPayable || 0).toLocaleString('en-IN')}\n\n` +
       `Please find attached our official tax invoice PDF for your records.\n\n` +
       `*Bank Remittance Details:*\n` +
@@ -940,13 +1021,13 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       dispatchAppToast('Please enter or select a client name', true);
       return;
     }
-    if (netPayable <= 0 && servicesTotal <= 0) {
+    if (currentInvoiceTotal <= 0 && outstandingAmount <= 0) {
       dispatchAppToast('Invoice total must be greater than zero', true);
       return;
     }
 
     if (!onRecordBilling) {
-      handleDownloadPdf();
+      await handleDownloadPdf();
       return;
     }
 
@@ -992,6 +1073,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                 reference: spotPayRef.trim() || undefined,
               }
             : undefined,
+        clearPayment: Boolean(prefillBilling?.id && settlementMode === 'credit'),
       });
 
       try {
@@ -1005,7 +1087,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       } catch {}
 
       if (saveToOneDrive) {
-        handleDownloadPdf();
+        await handleDownloadPdf();
         window.open(clientOneDriveFolder, '_blank', 'noopener,noreferrer');
         dispatchAppToast(`Invoice ${invoiceNumber} saved — PDF downloaded & OneDrive folder opened`);
       } else {
@@ -1293,12 +1375,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                     />
                   <div className="relative w-24 shrink-0">
                     <span className="absolute left-2 top-1 text-xs text-fg-subtle">₹</span>
-                    <Input
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="0"
-                      value={item.amount || ''}
-                      onChange={(e) => handleUpdateService(item.id, 'amount', e.target.value)}
+                    <DecimalInput
+                      value={item.amount || 0}
+                      onValueChange={(next) => handleUpdateService(item.id, 'amount', next)}
                       className="h-7 text-xs pl-5 text-right font-medium num"
                     />
                   </div>
@@ -1374,12 +1453,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                     <div className="flex items-center justify-end gap-1.5 pl-5">
                       <div className="relative w-24 shrink-0">
                         <span className="absolute left-2 top-1 text-xs text-fg-subtle">₹</span>
-                        <Input
-                          type="text"
-                          inputMode="decimal"
-                          placeholder="0"
-                          value={item.amount || ''}
-                          onChange={(e) => handleUpdateExpense(item.id, 'amount', e.target.value)}
+                        <DecimalInput
+                          value={item.amount || 0}
+                          onValueChange={(next) => handleUpdateExpense(item.id, 'amount', next)}
                           className="h-7 text-xs pl-5 text-right font-medium num"
                         />
                       </div>
@@ -1427,14 +1503,10 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                   <span className="text-2xs text-fg-subtle">Current account balance:</span>
                   <div className="flex items-center gap-1.5">
                     <span className="text-2xs text-fg-subtle">₹</span>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={debtorBalance || ''}
-                      onChange={(e) => {
-                        const cleanVal = e.target.value.replace(/,/g, '').trim();
-                        setDebtorBalance(cleanVal === '' ? 0 : Number(cleanVal) || 0);
-                      }}
+                    <DecimalInput
+                      plain
+                      value={debtorBalance || 0}
+                      onValueChange={setDebtorBalance}
                       className="w-24 h-6 text-xs px-2 text-right rounded border border-line bg-surface num font-medium"
                     />
                   </div>
@@ -1447,15 +1519,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
               <label className="text-xs font-medium text-fg">Advance Received (Less)</label>
               <div className="relative w-32">
                 <span className="absolute left-2.5 top-1.5 text-xs text-fg-subtle">₹</span>
-                <Input
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="0"
-                  value={advanceReceived || ''}
-                  onChange={(e) => {
-                    const cleanVal = e.target.value.replace(/[^0-9.]/g, '').trim();
-                    setAdvanceReceived(cleanVal === '' ? 0 : Number(cleanVal) || 0);
-                  }}
+                <DecimalInput
+                  value={advanceReceived || 0}
+                  onValueChange={setAdvanceReceived}
                   className="h-8 text-xs pl-6 text-right num font-medium"
                 />
               </div>
@@ -1489,15 +1555,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                       <label className="text-xs text-fg-muted">Amount paid now</label>
                       <div className="relative w-32">
                         <span className="absolute left-2.5 top-1.5 text-xs text-fg-subtle">₹</span>
-                        <Input
-                          type="text"
-                          inputMode="decimal"
-                          placeholder="0"
-                          value={partialSpotAmount || ''}
-                          onChange={(e) => {
-                            const cleanVal = e.target.value.replace(/[^0-9.]/g, '').trim();
-                            setPartialSpotAmount(cleanVal === '' ? 0 : Number(cleanVal) || 0);
-                          }}
+                        <DecimalInput
+                          value={partialSpotAmount || 0}
+                          onValueChange={setPartialSpotAmount}
                           className="h-7 text-xs pl-6 text-right num font-medium"
                         />
                       </div>

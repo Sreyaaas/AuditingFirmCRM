@@ -12,7 +12,11 @@ const esc = (s?: string | null) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
-const inr = (n: number) => `₹${Math.round(n || 0).toLocaleString('en-IN')}`;
+const inr = (n: number) => {
+  const val = Number(n) || 0;
+  const hasPaise = Math.abs(val - Math.round(val)) >= 0.005;
+  return `₹${val.toLocaleString('en-IN', hasPaise ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 0 })}`;
+};
 
 export async function exportBatchInvoicesPdf(
   entries: OfficeBillingEntry[],
@@ -35,11 +39,12 @@ export async function exportBatchInvoicesPdf(
 
   const pagesHtml = entries
     .map((b, idx) => {
+      const bn = (b.clientName || '').trim().toLowerCase();
       const matchedClient = clients.find(
         (c) =>
           (b.clientId && c.id === b.clientId) ||
-          c.tradeName.toLowerCase() === b.clientName.toLowerCase() ||
-          c.name.toLowerCase() === b.clientName.toLowerCase()
+          (bn && (c.tradeName || '').trim().toLowerCase() === bn) ||
+          (bn && (c.name || '').trim().toLowerCase() === bn)
       );
       const lines: Array<{ id: string; description: string; amount: number; sacCode?: string; month?: string; itemType?: 'service' | 'expense' }> =
         b.lineItems && b.lineItems.length > 0
@@ -66,10 +71,13 @@ export async function exportBatchInvoicesPdf(
       const showSac = lines.some((l) => Boolean(l.sacCode?.trim()));
       const showMonth = lines.some((l) => Boolean(l.month?.trim()));
       const total = invoiceTotalOf(b);
+      const prevOutstanding = Math.max(0, Number(b.previousOutstanding) || 0);
+      const grossTotal = total + prevOutstanding;
+      const advance = Math.max(0, Number(b.advanceReceived) || 0);
       const paid = invoicePaidOf(b);
-      const net = Math.max(0, total - paid);
+      const net = Math.max(0, grossTotal - advance - paid);
       const invNo = b.invoiceNumber || `SA/${String(b.serialNo || idx + 1).padStart(4, '0')}`;
-      const dateStr = b.date || new Date().toISOString().slice(0, 10);
+      const dateStr = b.date || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
       const rowsHtml = lines
         .map(
@@ -143,8 +151,18 @@ export async function exportBatchInvoicesPdf(
                 <span style="font-weight:600;color:#0F172A;">${inr(total)}</span>
               </div>
               ${
+                prevOutstanding > 0
+                  ? `<div style="display:flex;justify-content:space-between;padding:5px 0;color:#374151;"><span style="font-weight:600;">Previous Outstanding</span><span style="font-weight:600;color:#0F172A;">+${inr(prevOutstanding)}</span></div>`
+                  : ''
+              }
+              ${
+                advance > 0
+                  ? `<div style="display:flex;justify-content:space-between;padding:5px 0;color:#15803D;"><span style="font-weight:600;">Less: Advance Received</span><span style="font-weight:600;">−${inr(advance)}</span></div>`
+                  : ''
+              }
+              ${
                 paid > 0
-                  ? `<div style="display:flex;justify-content:space-between;padding:5px 0;color:#15803D;"><span style="font-weight:600;">Paid / Advance</span><span style="font-weight:600;">−${inr(paid)}</span></div>`
+                  ? `<div style="display:flex;justify-content:space-between;padding:5px 0;color:#15803D;"><span style="font-weight:600;">Less: Payment Received</span><span style="font-weight:600;">−${inr(paid)}</span></div>`
                   : ''
               }
               <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:6px;padding:10px 0;border-top:2px solid #0F172A;">

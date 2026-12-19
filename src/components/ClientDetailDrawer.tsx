@@ -75,6 +75,12 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
   const [paymentTarget, setPaymentTarget] = useState<OfficeBillingEntry | null>(null);
   const [payDebtorAccount, setPayDebtorAccount] = useState(false);
 
+  // Never keep unmasked portal passwords open when switching to a different client
+  React.useEffect(() => {
+    setUnmaskedPasswords({});
+    setActiveTab('profile');
+  }, [client?.id, isOpen]);
+
   const phoneOptions = useMemo(() => {
     return getClientPhoneOptions(client);
   }, [client]);
@@ -683,20 +689,26 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
               <div>
                 <dt className="eyebrow">Outstanding</dt>
                 <dd className="mt-1 flex items-center gap-2 flex-wrap">
-                  <span className="num text-sm font-medium text-fg">{formatINR(debtor?.currentBalance)}</span>
-                  {hasBalance ? (
-                    <Badge tone="danger">{debtor!.agingBucket || 'Overdue'}</Badge>
+                  {debtor ? (
+                    <>
+                      <span className="num text-sm font-medium text-fg">{formatINR(debtor.currentBalance)}</span>
+                      {hasBalance ? (
+                        <Badge tone="danger">{debtor.agingBucket || 'Overdue'}</Badge>
+                      ) : (
+                        <Badge tone="success">Cleared</Badge>
+                      )}
+                      {hasBalance && canEditFees && onRecordDebtorPayment && (
+                        <button
+                          type="button"
+                          onClick={() => setPayDebtorAccount(true)}
+                          className="text-xs text-accent hover:underline font-medium"
+                        >
+                          Receive Payment
+                        </button>
+                      )}
+                    </>
                   ) : (
-                    <Badge tone="success">Cleared</Badge>
-                  )}
-                  {hasBalance && canEditFees && onRecordDebtorPayment && (
-                    <button
-                      type="button"
-                      onClick={() => setPayDebtorAccount(true)}
-                      className="text-xs text-accent hover:underline font-medium"
-                    >
-                      Receive Payment
-                    </button>
+                    <span className="text-sm text-fg-faint">—</span>
                   )}
                 </dd>
               </div>

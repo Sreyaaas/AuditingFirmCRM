@@ -103,7 +103,7 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
       <TableCard
         toolbar={
           <Toolbar className="justify-between">
-            {onArchive && archivedCount > 0 ? (
+            {onArchive && (archivedCount > 0 || typeFilter === 'archived') ? (
               <Segmented
                 size="sm"
                 value={typeFilter}

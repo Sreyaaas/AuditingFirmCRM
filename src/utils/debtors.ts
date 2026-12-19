@@ -30,7 +30,9 @@ export const nextMonthKey = (key: string): string => {
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
 };
 
-export const closingOf = (m: DebtorMonth): number => m.opening - m.received + m.billed;
+const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
+
+export const closingOf = (m: DebtorMonth): number => round2(m.opening - m.received + m.billed);
 
 /** All month keys present across records, oldest first. */
 export const collectMonths = (records: DebtorRecord[]): string[] =>
@@ -66,7 +68,8 @@ export const recalcDebtor = (record: DebtorRecord): DebtorRecord => {
     months[i] = { ...months[i], opening: closingOf(months[i - 1]) };
   }
   const latest = months[months.length - 1];
-  const balance = latest ? closingOf(latest) : 0;
+  const rawBalance = latest ? closingOf(latest) : 0;
+  const balance = Math.abs(rawBalance) < 0.005 ? 0 : rawBalance;
   const agingBucket = agingFor(months, balance);
 
   let status: DebtStatus;
@@ -94,24 +97,26 @@ export const ensureMonth = (record: DebtorRecord, key: string): DebtorRecord => 
 
 /** Adds a payment to the given month (default: the record's latest month) and recalculates. */
 export const applyPayment = (record: DebtorRecord, amount: number, key?: string): DebtorRecord => {
-  const target = key || record.months[record.months.length - 1]?.month || currentMonthKey();
+  const sorted = [...record.months].sort((a, b) => a.month.localeCompare(b.month));
+  const target = key || sorted[sorted.length - 1]?.month || currentMonthKey();
   const withMonth = ensureMonth(record, target);
   return recalcDebtor({
     ...withMonth,
     months: withMonth.months.map((m) =>
-      m.month === target ? { ...m, received: Math.max(0, m.received + amount) } : m
+      m.month === target ? { ...m, received: round2(Math.max(0, m.received + amount)) } : m
     ),
   });
 };
 
 /** Adds (or reverses, when negative) a bill in the given month and recalculates. */
 export const applyBilling = (record: DebtorRecord, amount: number, key?: string): DebtorRecord => {
-  const target = key || record.months[record.months.length - 1]?.month || currentMonthKey();
+  const sorted = [...record.months].sort((a, b) => a.month.localeCompare(b.month));
+  const target = key || sorted[sorted.length - 1]?.month || currentMonthKey();
   const withMonth = ensureMonth(record, target);
   return recalcDebtor({
     ...withMonth,
     months: withMonth.months.map((m) =>
-      m.month === target ? { ...m, billed: Math.max(0, m.billed + amount) } : m
+      m.month === target ? { ...m, billed: round2(Math.max(0, m.billed + amount)) } : m
     ),
   });
 };
@@ -134,8 +139,8 @@ const reverseAcrossMonths = (record: DebtorRecord, field: 'billed' | 'received',
     if (remaining <= 0) break;
     const m = next.get(key)!;
     const take = Math.min(m[field], remaining);
-    m[field] -= take;
-    remaining -= take;
+    m[field] = round2(m[field] - take);
+    remaining = round2(remaining - take);
   }
   return recalcDebtor({ ...record, months: months.map((m) => next.get(m.month)!) });
 };
@@ -265,8 +270,17 @@ export const billingMatchesParty = (
   party: { client?: Client | null; debtor?: DebtorRecord | null }
 ): boolean => {
   const { client, debtor } = party;
-  if (client && b.clientId && b.clientId === client.id) return true;
-  if (debtor && b.debtorId && b.debtorId === debtor.id) return true;
+  if (client && b.clientId) {
+    if (b.clientId === client.id) return true;
+    // Explicitly linked to a different client — do not fall through to name matching
+    return false;
+  }
+  if (debtor && b.debtorId) {
+    if (b.debtorId === debtor.id) return true;
+    if (debtor.clientId && b.clientId && b.clientId === debtor.clientId) return true;
+    // Explicitly linked to a different debtor — do not fall through to name matching
+    if (!client) return false;
+  }
   const bn = normalizeEntityName(b.clientName);
   if (!bn) return false;
   if (client) {
@@ -301,16 +315,16 @@ export const createDebtorFromClient = (
 };
 
 export const invoiceTotalOf = (b: Pick<OfficeBillingEntry, 'professionalIncome' | 'oopExpenses'>): number =>
-  (Number(b.professionalIncome) || 0) + (Number(b.oopExpenses) || 0);
+  round2((Number(b.professionalIncome) || 0) + (Number(b.oopExpenses) || 0));
 
 export const invoicePaidOf = (
   b: Pick<OfficeBillingEntry, 'professionalIncome' | 'oopExpenses' | 'advanceReceived' | 'receivedAmount' | 'billingStatus'>
 ): number => {
   if (typeof b.receivedAmount === 'number' && !Number.isNaN(b.receivedAmount)) {
-    return Math.max(0, b.receivedAmount);
+    return round2(Math.max(0, b.receivedAmount));
   }
   if (b.billingStatus === 'Received') {
-    return Math.max(0, invoiceTotalOf(b) - (Number(b.advanceReceived) || 0));
+    return round2(Math.max(0, invoiceTotalOf(b) - (Number(b.advanceReceived) || 0)));
   }
   return 0;
 };
@@ -320,7 +334,8 @@ export const invoiceBalanceDueOf = (
 ): number => {
   const total = invoiceTotalOf(b);
   const settled = (Number(b.advanceReceived) || 0) + invoicePaidOf(b);
-  return Math.max(0, total - settled);
+  const due = round2(total - settled);
+  return due < 0.005 ? 0 : due;
 };
 
 /**

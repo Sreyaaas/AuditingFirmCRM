@@ -3,7 +3,7 @@ import { Download, MessageSquare, Plus, Upload, FileSpreadsheet, AlertTriangle, 
 import { DebtorRecord, GSTComplianceItem, OfficeBillingEntry, StaffMember, Client, EntityType, DebtorMonth } from '../types/crm';
 import { AppPreferences, FirmProfileSettings } from '../services/firmConfigService';
 import { exportDebtorsAndGSTWorkbook } from '../utils/excelExport';
-import { closingOf, collectMonths, currentMonthKey, findClientForDebtor, findDebtorForClient, monthLabel, monthOf, nextMonthKey, recalcDebtor } from '../utils/debtors';
+import { billingMatchesParty, closingOf, collectMonths, currentMonthKey, findClientForDebtor, findDebtorForClient, invoiceTotalOf, monthLabel, monthOf, nextMonthKey, recalcDebtor } from '../utils/debtors';
 import { DebtorWorkbookResult, parseDebtorWorkbookFile } from '../utils/debtorWorkbook';
 import { Badge, Button, ConfirmDialog, EmptyState, Field, IconButton, Input, Metric, MetricGrid, Modal, PageHeader, SearchInput, Segmented, Select, TableCard, Tabs, Toolbar, Tone, cn, formatDate, formatINR, Avatar, nameInitials } from './ui';
 import { InvoiceGeneratorModal, InvoiceGeneratorModalProps } from './InvoiceGeneratorModal';
@@ -258,43 +258,45 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
     return Array.from(set).sort();
   }, [billings]);
 
-  const filteredDebtors = debtors.filter((d) => {
+  const baseFilteredDebtors = debtors.filter((d) => {
     // 1. Staff Filter
     const effectiveStaff = staffFilter !== 'all' ? staffFilter : staffName;
     if (effectiveStaff && d.assignedStaff && d.assignedStaff !== effectiveStaff) return false;
 
-    // 2. Balance Filter (Owing vs Settled)
-    if (balanceFilter !== 'all') {
-      const balance = isMonthView
-        ? (monthOf(d, activeView) ? closingOf(monthOf(d, activeView)!) : 0)
-        : d.currentBalance;
-      if (balanceFilter === 'due' && balance <= 0) return false;
-      if (balanceFilter === 'cleared' && balance > 0) return false;
-    }
-
-    // 3. Aging Bucket Filter
+    // 2. Aging Bucket Filter
     if (agingFilter !== 'all') {
       if (d.agingBucket !== agingFilter) return false;
     }
 
-    // 4. Entity Type Filter
+    // 3. Entity Type Filter
     if (entityTypeFilter !== 'all') {
       if (d.entityType !== entityTypeFilter) return false;
     }
 
-    // 4b. Client Directory Link Filter
+    // 3b. Client Directory Link Filter
     if (clientLinkFilter !== 'all') {
       const hasClient = Boolean(findClientForDebtor(clients, d));
       if (clientLinkFilter === 'linked' && !hasClient) return false;
       if (clientLinkFilter === 'unlinked' && hasClient) return false;
     }
 
-    // 5. Search Query
+    // 4. Search Query
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       return [d.clientName, d.assignedStaff, d.phone, d.entityType, d.agingBucket, d.status].some((v) =>
         (v || '').toLowerCase().includes(q)
       );
+    }
+    return true;
+  });
+
+  const filteredDebtors = baseFilteredDebtors.filter((d) => {
+    if (balanceFilter !== 'all') {
+      const balance = isMonthView
+        ? (monthOf(d, activeView) ? closingOf(monthOf(d, activeView)!) : 0)
+        : d.currentBalance;
+      if (balanceFilter === 'due' && balance <= 0) return false;
+      if (balanceFilter === 'cleared' && balance > 0) return false;
     }
     return true;
   });
@@ -316,8 +318,10 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
     return true;
   });
 
+  // KPI cards always cover all matching accounts for the month so settled payments
+  // and advance credits are never hidden when the table defaults to "Owing".
   const monthTotals = isMonthView
-    ? filteredDebtors.reduce(
+    ? baseFilteredDebtors.reduce(
         (acc, d) => {
           const m = monthOf(d, activeView);
           if (!m) return acc;
@@ -334,7 +338,7 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
       )
     : null;
 
-  const totalOutstanding = filteredDebtors.reduce((a, d) => a + d.currentBalance, 0);
+  const totalOutstanding = baseFilteredDebtors.reduce((a, d) => a + d.currentBalance, 0);
   const totalFees = filteredBillings.reduce((a, b) => a + (b.professionalIncome || 0), 0);
   const totalOOP = filteredBillings.reduce((a, b) => a + (b.oopExpenses || 0), 0);
 
@@ -409,12 +413,12 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
     setPaymentRef('');
   };
 
-  const submitPayment = (e: React.FormEvent) => {
+  const submitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     const target = paymentFor || debtors.find((d) => d.id === quickPayId);
     const amount = parseFloat(amountInput);
     if (!target || !(amount > 0)) return;
-    onRecordPayment(
+    await onRecordPayment(
       target.id,
       amount,
       paymentMode,
@@ -427,11 +431,11 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
     setPaymentRef('');
   };
 
-  const submitBilling = (e: React.FormEvent) => {
+  const submitBilling = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = parseFloat(amountInput);
     if (!billingFor || !(amount > 0) || !onAddBilling) return;
-    onAddBilling(billingFor.id, amount, billingService.trim() || 'Professional fees');
+    await onAddBilling(billingFor.id, amount, billingService.trim() || 'Professional fees');
     setBillingFor(null);
     setAmountInput('');
   };
@@ -647,8 +651,7 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
                           className="h-8 text-xs w-auto min-w-[105px]"
                         >
                           <option value="all">All aging</option>
-                          <option value="Current">Current (&lt; 30d)</option>
-                          <option value="1-30 Days">1–30 Days</option>
+                          <option value="0-30 Days">0–30 Days (Current)</option>
                           <option value="31-60 Days">31–60 Days</option>
                           <option value="61-90 Days">61–90 Days</option>
                           <option value="90+ Days">90+ Days (Critical)</option>
@@ -1079,18 +1082,18 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
                 </tbody>
               </table>
             </div>
-            {billings.some((b) => b.clientName.toLowerCase() === statementFor.clientName.toLowerCase()) && (
+            {billings.some((b) => billingMatchesParty(b, { debtor: statementFor })) && (
               <div>
                 <div className="text-xs font-medium text-fg-subtle mb-2">Billing entries</div>
                 <div className="border border-line rounded-lg divide-y divide-line">
                   {billings
-                    .filter((b) => b.clientName.toLowerCase() === statementFor.clientName.toLowerCase())
+                    .filter((b) => billingMatchesParty(b, { debtor: statementFor }))
                     .slice(0, 8)
                     .map((b, i) => (
                       <div key={b.id || i} className="flex items-center justify-between gap-3 px-3 h-10 text-sm">
                         <span className="text-fg truncate">{b.natureOfService || 'Fees'}</span>
                         <span className="text-xs text-fg-subtle">{b.period ? monthLabel(b.period, true) : ''}</span>
-                        <span className="num text-fg">{amt(b.professionalIncome)}</span>
+                        <span className="num text-fg">{amt(invoiceTotalOf(b))}</span>
                       </div>
                     ))}
                 </div>
@@ -1106,6 +1109,8 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
         onClose={() => {
           setPaymentFor(null);
           setIsQuickPayOpen(false);
+          setPaymentRef('');
+          setAmountInput('');
         }}
         size="sm"
         title="Record Client Payment"
@@ -1117,6 +1122,8 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
               onClick={() => {
                 setPaymentFor(null);
                 setIsQuickPayOpen(false);
+                setPaymentRef('');
+                setAmountInput('');
               }}
             >
               Cancel

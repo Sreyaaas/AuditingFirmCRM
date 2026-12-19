@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { SlidersHorizontal, Plus, X, Check, RefreshCw, AlertCircle, MessageSquare, Building2, Download, Upload, RotateCcw, Settings2, ShieldCheck, Palette, ChevronDown } from 'lucide-react';
+import { SlidersHorizontal, Plus, X, Check, RefreshCw, AlertCircle, MessageSquare, Building2, Download, Upload, RotateCcw, Settings2, ShieldCheck, Palette, ChevronDown, Database, Trash2 } from 'lucide-react';
 import {
   AppPreferences,
   DEFAULT_INVOICE_EXPENSE_TEMPLATES,
@@ -13,9 +13,22 @@ import {
 } from '../services/firmConfigService';
 import { ActivityLog, Client, DebtorRecord, GSTComplianceItem, ITRFiling, MasterDataRecord, MonthlyTask, OfficeBillingEntry, StaffTicket, UserProfile } from '../types/crm';
 import { LIGHT_THEMES, DARK_THEMES } from '../types/themes';
-import { Button, Card, CardHeader, Field, IconButton, Input, Label, Metric, MetricGrid, Segmented, Select, Textarea, cn } from './ui';
+import { Badge, Button, Card, CardHeader, ConfirmDialog, Field, IconButton, Input, Label, Metric, MetricGrid, Modal, Segmented, Select, TableCard, Textarea, cn } from './ui';
 import { Toggle } from './EmployeeManagement';
 import { debtorSheets, downloadExcelBackup } from '../utils/dataExport';
+import {
+  DbBackupSummary,
+  ParsedBackup,
+  deleteDbBackup,
+  downloadJsonObject,
+  fetchDbBackups,
+  fetchDbBackupPayload,
+  formatBytes,
+  parseFullBackupJson,
+  parseFullBackupObject,
+  restoreFullBackup,
+  takeDbBackup,
+} from '../services/backupService';
 import { parseDebtorWorkbook, type DebtorWorkbookResult } from '../utils/debtorWorkbook';
 import { parseMasterDataWorkbook } from '../utils/masterDataWorkbook';
 import { currentFyKey, getTabConfig } from '../utils/masterData';
@@ -58,6 +71,10 @@ interface PracticeConfigManagerProps {
   onImportDebtors?: (result: DebtorWorkbookResult) => Promise<{ error?: string } | void> | void;
   /** Records the download in the audit trail. */
   onBackupDownloaded?: (format: 'Excel' | 'JSON') => void;
+  /** True when connected to Supabase (enables weekly in-database snapshots). */
+  isConnected?: boolean;
+  /** Reloads live state after a backup restore completes. */
+  onAfterRestore?: (summary: string) => Promise<void> | void;
 }
 
 type Section = 'general' | 'security' | 'lists' | 'templates' | 'firm' | 'backup' | 'appearance';
@@ -120,6 +137,8 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
   onImportMasterData,
   onImportDebtors,
   onBackupDownloaded,
+  isConnected = false,
+  onAfterRestore,
 }) => {
   const [section, setSection] = useState<Section>('general');
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
@@ -290,8 +309,32 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
   );
   const bankingIncomplete = !profile.accountNumber || !profile.ifscCode || !profile.upiId;
 
-  // -------------------------------------------------- backup
+  // -------------------------------------------------- backup & restore
   const [backupMsg, showBackupMsg] = useFeedback();
+  const [dbBackups, setDbBackups] = useState<DbBackupSummary[]>([]);
+  const [dbBackupsLoading, setDbBackupsLoading] = useState(false);
+  const [dbBackupsError, setDbBackupsError] = useState<string | null>(null);
+  const [takingDbBackup, setTakingDbBackup] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<ParsedBackup | null>(null);
+  const [isRestoring, setIsRestoring] = useState(false);
+  const [deleteBackupTarget, setDeleteBackupTarget] = useState<DbBackupSummary | null>(null);
+
+  const loadDbBackups = async () => {
+    if (!isConnected) return;
+    setDbBackupsLoading(true);
+    setDbBackupsError(null);
+    const res = await fetchDbBackups();
+    if (res.error) setDbBackupsError(res.error);
+    setDbBackups(res.backups);
+    setDbBackupsLoading(false);
+  };
+
+  useEffect(() => {
+    if (section === 'backup' && isConnected) {
+      loadDbBackups();
+    }
+  }, [section, isConnected]);
+
   const [lastBackup, setLastBackup] = useState<string | null>(() => {
     try {
       return localStorage.getItem(LAST_BACKUP_KEY);
@@ -335,6 +378,7 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
         { name: 'Debtor accounts', rows: d.accounts },
         { name: 'Debtor months', rows: d.months },
         { name: 'Billing register', rows: billings as any[] },
+        { name: 'Master Data', rows: masterData as any[] },
         { name: 'Calls', rows: tickets as any[] },
         { name: 'Team', rows: backupTeam() },
         { name: 'Audit trail', rows: activityLogs as any[] },
@@ -346,6 +390,7 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
   const downloadBackup = () => {
     const stamp = new Date().toISOString().slice(0, 10);
     const data = {
+      version: 2,
       exportedAt: new Date().toISOString(),
       firm: profile.legalName,
       settings: { preferences, firmProfile, whatsappTemplates, lists: configs },
@@ -355,20 +400,49 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
       gstReturns,
       debtors,
       billings,
+      masterData,
       team: backupTeam(),
       calls: tickets,
       auditTrail: activityLogs,
     };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `shameer-associates-backup-${stamp}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    backupDone('JSON', blob.size);
+    const size = downloadJsonObject(data, `shameer-associates-backup-${stamp}.json`);
+    backupDone('JSON', size);
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore) return;
+    setIsRestoring(true);
+    try {
+      const result = await restoreFullBackup(pendingRestore);
+      const summary = Object.entries(result.restored)
+        .map(([k, n]) => `${n} ${k.toLowerCase()}`)
+        .join(', ');
+      setPendingRestore(null);
+      if (result.errors.length > 0) {
+        showBackupMsg(`Restored with issues: ${result.errors[0]}`, true);
+      } else {
+        showBackupMsg(summary ? `Restored ${summary}` : 'Backup restored');
+      }
+      await onAfterRestore?.(summary || 'All datasets');
+      if (isConnected) await loadDbBackups();
+    } catch (err: any) {
+      showBackupMsg(err?.message || 'Restore failed', true);
+    } finally {
+      setIsRestoring(false);
+    }
+  };
+
+  const backupTypeLabel = (t: DbBackupSummary['backupType']) =>
+    t === 'auto-weekly' ? 'Weekly' : t === 'pre-restore' ? 'Pre-restore' : 'Manual';
+
+  const backupSummaryCount = (counts: Record<string, number>) => {
+    const parts: string[] = [];
+    if (counts.clients) parts.push(`${counts.clients} clients`);
+    if (counts.debtor_records) parts.push(`${counts.debtor_records} debtors`);
+    if (counts.office_billings) parts.push(`${counts.office_billings} invoices`);
+    if (counts.tasks) parts.push(`${counts.tasks} tasks`);
+    if (counts.master_data_records) parts.push(`${counts.master_data_records} master`);
+    return parts.join(' · ') || 'Empty';
   };
 
   const sections: { key: Section; label: string; icon: typeof Settings2 }[] = [
@@ -1013,8 +1087,12 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
                             try {
                               const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
                               const parsed = parseDebtorWorkbook(wb);
-                              await onImportDebtors(parsed);
-                              showBackupMsg(`Imported ${parsed.records.length} debtor accounts`);
+                              const result = await onImportDebtors(parsed);
+                              if (result && result.error) {
+                                showBackupMsg(result.error, true);
+                              } else {
+                                showBackupMsg(`Imported ${parsed.records.length} debtor accounts`);
+                              }
                             } catch (err: any) {
                               showBackupMsg(err?.message || 'Debtors import failed', true);
                             }
@@ -1035,28 +1113,54 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
             )}
 
             <Card>
-              <CardHeader title="Backup" description="Download a full copy of the firm's data" />
+              <CardHeader title="Local Backup & Restore" description="Download a full copy of the firm's data or restore from a saved JSON backup" />
             <div className="p-4 space-y-4">
               <p className="text-sm text-fg-muted max-w-2xl">
-                Includes clients, filings, GST returns, debtors, the billing register, calls, the team list and the audit trail. Passwords are never included.
-                The file is created on this computer and goes straight to your Downloads folder; nothing is sent anywhere. Each download is noted in the audit trail.
+                Includes clients, filings, GST returns, debtors, the billing register, Master Data, calls, the team list and settings. Auth passwords are never included.
+                Restoring merges records safely and creates an automatic safety snapshot first — it never deletes newer live rows.
               </p>
               <p className={cn('text-sm', backupAgeDays === null || backupAgeDays > 7 ? 'text-warning' : 'text-fg-muted')}>
                 {lastBackup
                   ? `Last downloaded on this computer: ${new Date(lastBackup).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}${backupAgeDays && backupAgeDays > 7 ? ` (${backupAgeDays} days ago). A weekly copy is recommended.` : ''}`
                   : 'No backup downloaded on this computer yet. A weekly copy is recommended.'}
               </p>
-              <MetricGrid className="grid-cols-2 sm:grid-cols-4 shadow-none">
+              <MetricGrid className="grid-cols-2 sm:grid-cols-5 shadow-none">
                 <Metric label="Clients" value={clients.length} className="py-3" />
-                <Metric label="Monthly tasks" value={monthlyTasks.length} className="py-3" />
-                <Metric label="Debtor accounts" value={debtors.length} className="py-3" />
-                <Metric label="Billing entries" value={billings.length} className="py-3" />
+                <Metric label="Tasks" value={monthlyTasks.length} className="py-3" />
+                <Metric label="Debtors" value={debtors.length} className="py-3" />
+                <Metric label="Invoices" value={billings.length} className="py-3" />
+                <Metric label="Master Data" value={masterData.length} className="py-3" />
               </MetricGrid>
             </div>
-            <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-line">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-line">
               <span className="text-xs text-fg-subtle">Contains client tax IDs and fee balances. Keep it on an office drive, not personal email or chat.</span>
-              <div className="flex items-center gap-3">
-                {backupMsg && <Saved>{backupMsg.text}</Saved>}
+              <div className="flex flex-wrap items-center gap-2">
+                {backupMsg && (backupMsg.error ? <span className="text-xs text-danger">{backupMsg.text}</span> : <Saved>{backupMsg.text}</Saved>)}
+                <input
+                  id="settings-restore-json"
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    const text = await file.text();
+                    const res = parseFullBackupJson(text);
+                    if (res.error || !res.parsed) {
+                      showBackupMsg(res.error || 'Invalid backup file', true);
+                      return;
+                    }
+                    setPendingRestore(res.parsed);
+                  }}
+                />
+                <Button
+                  variant="secondary"
+                  icon={Upload}
+                  onClick={() => document.getElementById('settings-restore-json')?.click()}
+                >
+                  Restore JSON
+                </Button>
                 <Button icon={Download} onClick={downloadBackup}>
                   Download JSON
                 </Button>
@@ -1066,6 +1170,193 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
               </div>
             </div>
           </Card>
+
+          {isConnected && (
+            <Card>
+              <CardHeader
+                title="Weekly Database Backups"
+                description="Automatic weekly recovery snapshots saved inside Supabase (keeps the newest 12)"
+                actions={
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={Database}
+                    disabled={takingDbBackup}
+                    onClick={async () => {
+                      setTakingDbBackup(true);
+                      const res = await takeDbBackup('manual');
+                      setTakingDbBackup(false);
+                      if (res.error) {
+                        showBackupMsg(res.error, true);
+                      } else {
+                        showBackupMsg('Database snapshot saved');
+                        await loadDbBackups();
+                      }
+                    }}
+                  >
+                    {takingDbBackup ? 'Backing up…' : 'Backup Now'}
+                  </Button>
+                }
+              />
+              {dbBackupsError ? (
+                <div className="p-4 text-xs text-danger">
+                  Could not load database backups: {dbBackupsError}
+                </div>
+              ) : dbBackupsLoading && dbBackups.length === 0 ? (
+                <div className="p-4 text-xs text-fg-subtle">Loading snapshots…</div>
+              ) : dbBackups.length === 0 ? (
+                <div className="p-4 text-sm text-fg-muted">
+                  No database snapshots yet. A weekly snapshot is saved automatically when an administrator signs in, or click <strong>Backup Now</strong>.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Type</th>
+                        <th>Contents</th>
+                        <th className="text-right">Size</th>
+                        <th className="text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dbBackups.map((b) => (
+                        <tr key={b.id}>
+                          <td className="num text-xs text-fg">
+                            {new Date(b.createdAt).toLocaleString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </td>
+                          <td>
+                            <Badge>{backupTypeLabel(b.backupType)}</Badge>
+                          </td>
+                          <td className="text-xs text-fg-muted">{backupSummaryCount(b.rowCounts)}</td>
+                          <td className="num text-xs text-fg-subtle">{formatBytes(b.sizeBytes)}</td>
+                          <td className="text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                icon={Download}
+                                onClick={async () => {
+                                  const res = await fetchDbBackupPayload(b.id);
+                                  if (res.error || !res.payload) {
+                                    showBackupMsg(res.error || 'Download failed', true);
+                                    return;
+                                  }
+                                  const stamp = b.createdAt.slice(0, 10);
+                                  downloadJsonObject(res.payload, `shameer-db-snapshot-${stamp}.json`);
+                                  onBackupDownloaded?.('JSON');
+                                }}
+                              >
+                                Download
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                icon={RotateCcw}
+                                onClick={async () => {
+                                  const res = await fetchDbBackupPayload(b.id);
+                                  if (res.error || !res.payload) {
+                                    showBackupMsg(res.error || 'Could not load snapshot', true);
+                                    return;
+                                  }
+                                  const parsed = parseFullBackupObject(res.payload);
+                                  if (parsed.error || !parsed.parsed) {
+                                    showBackupMsg(parsed.error || 'Invalid snapshot', true);
+                                    return;
+                                  }
+                                  setPendingRestore(parsed.parsed);
+                                }}
+                              >
+                                Restore
+                              </Button>
+                              <IconButton
+                                icon={Trash2}
+                                label="Delete backup"
+                                size="sm"
+                                onClick={() => setDeleteBackupTarget(b)}
+                                className="text-fg-subtle hover:text-danger"
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          )}
+
+          <Modal
+            isOpen={!!pendingRestore}
+            onClose={() => !isRestoring && setPendingRestore(null)}
+            size="md"
+            title="Restore Backup"
+            description={
+              pendingRestore
+                ? `${pendingRestore.source === 'db-snapshot' ? 'Database snapshot' : 'Local JSON backup'} · ${new Date(pendingRestore.exportedAt).toLocaleString('en-IN')}`
+                : undefined
+            }
+            footer={
+              <>
+                <Button variant="ghost" onClick={() => setPendingRestore(null)} disabled={isRestoring}>
+                  Cancel
+                </Button>
+                <Button variant="primary" onClick={handleConfirmRestore} disabled={isRestoring}>
+                  {isRestoring ? 'Restoring…' : 'Restore Backup'}
+                </Button>
+              </>
+            }
+          >
+            {pendingRestore && (
+              <div className="space-y-4">
+                <p className="text-sm text-fg-muted">
+                  Matching records will be updated and missing records will be added back. Existing records that are not in this backup are kept untouched.
+                  {isConnected && ' A safety snapshot is taken automatically before restoring.'}
+                </p>
+                <MetricGrid className="grid-cols-2 sm:grid-cols-4 shadow-none">
+                  <Metric label="Clients" value={pendingRestore.counts.clients} className="py-2.5" />
+                  <Metric label="Tasks" value={pendingRestore.counts.tasks} className="py-2.5" />
+                  <Metric label="Debtors" value={pendingRestore.counts.debtors} className="py-2.5" />
+                  <Metric label="Invoices" value={pendingRestore.counts.billings} className="py-2.5" />
+                  <Metric label="Master Data" value={pendingRestore.counts.masterData} className="py-2.5" />
+                  <Metric label="ITR" value={pendingRestore.counts.itrFilings} className="py-2.5" />
+                  <Metric label="GST" value={pendingRestore.counts.gstReturns} className="py-2.5" />
+                  <Metric label="Calls" value={pendingRestore.counts.calls} className="py-2.5" />
+                </MetricGrid>
+              </div>
+            )}
+          </Modal>
+
+          <ConfirmDialog
+            isOpen={!!deleteBackupTarget}
+            onClose={() => setDeleteBackupTarget(null)}
+            title="Delete database backup?"
+            description={
+              deleteBackupTarget
+                ? `Remove "${deleteBackupTarget.label}" permanently? Live CRM data is not affected.`
+                : ''
+            }
+            confirmLabel="Delete Backup"
+            danger
+            onConfirm={async () => {
+              if (!deleteBackupTarget) return;
+              const res = await deleteDbBackup(deleteBackupTarget.id);
+              if (res.error) showBackupMsg(res.error, true);
+              else {
+                showBackupMsg('Backup deleted');
+                await loadDbBackups();
+              }
+              setDeleteBackupTarget(null);
+            }}
+          />
           </div>
         )}
 

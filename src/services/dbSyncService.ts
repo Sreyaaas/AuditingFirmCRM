@@ -1,4 +1,18 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { localIsoDate } from '../utils/date';
+
+const quotePostgrestVal = (val: string): string =>
+  `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+const escapeLikeExact = (val: string): string =>
+  val.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+
+const isMissingColumnError = (err: any): boolean => {
+  if (!err) return false;
+  if (err.code === '42703' || err.code === 'PGRST204') return true;
+  const msg = String(err.message || '');
+  return /does not exist/i.test(msg) || /Could not find the .+ column/i.test(msg);
+};
 import { 
   Client, 
   MonthlyTask, 
@@ -192,7 +206,7 @@ export const savePracticeConfigOption = async (
         });
 
       if (error) {
-        return { success: true, options: updatedOptions, error: `Saved locally: ${error.message}` };
+        return { success: false, options: updatedOptions, error: `Saved locally only: ${error.message}` };
       }
     }
 
@@ -226,6 +240,7 @@ export const removePracticeConfigOption = async (
 
       if (error) {
         console.warn('Supabase config update warning:', error.message);
+        return { success: false, options: existing, error: error.message };
       }
     }
 
@@ -305,7 +320,7 @@ export const saveProfileToDb = async (profile: UserProfile): Promise<{ success: 
       const { error } = await supabase.from('profiles').upsert(dbPayload, { onConflict: 'email' });
       if (error) {
         console.warn('Supabase profile save notice:', error.message);
-        return { success: true, error: error.message };
+        return { success: false, error: error.message };
       }
     }
 
@@ -335,9 +350,13 @@ export const updateProfileInDb = async (userId: string, updates: Partial<UserPro
       if (updates.name) dbUpdates.name = updates.name;
 
       const uuid = ensureUuid(userId, 'staff');
-      const { error } = await supabase.from('profiles').update(dbUpdates).eq('id', uuid);
+      const { data: updatedRows, error } = await supabase.from('profiles').update(dbUpdates).eq('id', uuid).select('id');
       if (error) {
         console.warn('Supabase profile update notice:', error.message);
+        return { success: false, error: error.message };
+      }
+      if (!updatedRows || updatedRows.length === 0) {
+        return { success: false, error: NO_ROW_UPDATED };
       }
     }
 
@@ -449,7 +468,7 @@ export const saveClientToDb = async (client: Client): Promise<{ success: boolean
       const { data: existingClient } = await supabase
         .from('clients')
         .select('id')
-        .or(`id.eq.${clientUuid},client_code.eq.${client.clientCode}`)
+        .or(`id.eq.${clientUuid},client_code.eq.${quotePostgrestVal(client.clientCode || '')}`)
         .maybeSingle();
 
       let error: any = null;
@@ -460,7 +479,7 @@ export const saveClientToDb = async (client: Client): Promise<{ success: boolean
           .update(extendedPayload)
           .eq('id', existingClient.id);
         error = updateRes.error;
-        if (error && (error.message?.includes('column') || error.code === '42703')) {
+        if (isMissingColumnError(error)) {
           const fallback = await supabase
             .from('clients')
             .update(basePayload)
@@ -534,7 +553,10 @@ export const updateClientInDb = async (clientId: string, updates: Partial<Client
       if (updates.tracesPassword !== undefined) dbUpdates.traces_password = updates.tracesPassword || null;
 
       const uuid = ensureUuid(clientId, 'client');
-      const { error } = await supabase.from('clients').update(dbUpdates).or(`id.eq.${uuid},client_code.eq.${clientId}`);
+      const { error } = await supabase
+        .from('clients')
+        .update(dbUpdates)
+        .or(`id.eq.${uuid},client_code.eq.${quotePostgrestVal(clientId)}`);
       if (error) return { success: false, error: error.message };
     }
 
@@ -575,7 +597,7 @@ export const fetchTasksFromDb = async (): Promise<MonthlyTask[]> => {
 
       // Parse metadata from notes if stored as fallback
       if (cleanNotes.startsWith('[Category:')) {
-        const match = cleanNotes.match(/^\[Category:\s*([a-z]+)(?:\s*\|\s*FY:\s*([^\]|]+))?(?:\s*\|\s*Assignment:\s*([^\]|]+))?(?:\s*\|\s*Fee:\s*([^\]]+))?\]\s*(.*)/i);
+        const match = cleanNotes.match(/^\[Category:\s*([a-z]+)(?:\s*\|\s*FY:\s*([^\]|]+))?(?:\s*\|\s*Assignment:\s*([^\]|]+))?(?:\s*\|\s*Fee:\s*([^\]]+))?\]\s*(.*)/is);
         if (match) {
           if (!cat) cat = match[1].toLowerCase();
           if (!fy) fy = match[2]?.trim();
@@ -596,7 +618,7 @@ export const fetchTasksFromDb = async (): Promise<MonthlyTask[]> => {
         assignedStaffId: t.assigned_staff_id || 'staff-ameen',
         status: t.status,
         dueDate: t.due_date,
-        daysRemaining: Math.ceil((new Date(t.due_date).getTime() - Date.now()) / (1000 * 60 * 60 * 24)),
+        daysRemaining: t.due_date ? daysUntil(t.due_date) : 0,
         arnNumber: t.arn_number,
         taxPayable: Number(t.tax_payable) || 0,
         turnoverReported: Number(t.turnover_reported) || 0,
@@ -632,10 +654,11 @@ export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolea
       let clientUuid: string | null = isUuid(task.clientId) ? task.clientId : null;
       if (!clientUuid && (task.tradeName || task.clientName)) {
         const lookupName = (task.tradeName || task.clientName).trim();
+        const quotedLike = quotePostgrestVal(escapeLikeExact(lookupName));
         const { data: matchedClient } = await supabase
           .from('clients')
           .select('id')
-          .or(`trade_name.ilike.${lookupName},name.ilike.${lookupName}`)
+          .or(`trade_name.ilike.${quotedLike},name.ilike.${quotedLike}`)
           .limit(1)
           .maybeSingle();
         if (matchedClient?.id) clientUuid = matchedClient.id;
@@ -743,10 +766,11 @@ export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: bool
     let clientUuid: string | null = isUuid(task.clientId) ? task.clientId : null;
     if (!clientUuid && (task.tradeName || task.clientName)) {
       const lookupName = (task.tradeName || task.clientName).trim();
+      const quotedLike = quotePostgrestVal(escapeLikeExact(lookupName));
       const { data: matchedClient } = await supabase
         .from('clients')
         .select('id')
-        .or(`trade_name.ilike.${lookupName},name.ilike.${lookupName}`)
+        .or(`trade_name.ilike.${quotedLike},name.ilike.${quotedLike}`)
         .limit(1)
         .maybeSingle();
       if (matchedClient?.id) clientUuid = matchedClient.id;
@@ -1067,11 +1091,11 @@ export const saveDebtorToDb = async (debtor: DebtorRecord): Promise<{ id?: strin
     return error ? { error: error.message } : { id: debtor.id };
   }
 
-  // Match by client_name (unique index on lower(client_name)) to avoid duplicate accounts
+  // Match by client_name (unique index on lower(client_name)) with LIKE wildcards escaped
   const { data: existing } = await supabase
     .from('debtor_records')
     .select('id')
-    .ilike('client_name', debtor.clientName.trim())
+    .ilike('client_name', escapeLikeExact(debtor.clientName.trim()))
     .limit(1)
     .maybeSingle();
 
@@ -1125,16 +1149,19 @@ export const importDebtorWorkbookToDb = async (
 ): Promise<{ debtors: DebtorRecord[]; billings: OfficeBillingEntry[]; error?: string }> => {
   if (!isSupabaseConfigured()) {
     writeLocalList(DEBTORS_LOCAL_KEY, debtors);
-    writeLocalList(BILLINGS_LOCAL_KEY, billings);
-    return { debtors, billings };
+    const nextBillings = billings.length
+      ? billings
+      : readLocalList<OfficeBillingEntry>(BILLINGS_LOCAL_KEY, SAMPLE_BILLINGS);
+    if (billings.length) writeLocalList(BILLINGS_LOCAL_KEY, billings);
+    return { debtors, billings: nextBillings };
   }
 
   const { data: existing, error: readErr } = await supabase.from('debtor_records').select('id, client_name');
   if (readErr) return { debtors: [], billings: [], error: readErr.message };
-  const idByName = new Map((existing || []).map((r: any) => [String(r.client_name).toLowerCase(), r.id]));
+  const idByName = new Map((existing || []).map((r: any) => [String(r.client_name).trim().toLowerCase(), r.id]));
 
   const rows = debtors.map((d) => {
-    const id = idByName.get(d.clientName.toLowerCase());
+    const id = idByName.get(d.clientName.trim().toLowerCase());
     return { ...debtorPayload(d), ...(id ? { id } : {}) };
   });
   const updates = rows.filter((r: any) => r.id);
@@ -1149,24 +1176,48 @@ export const importDebtorWorkbookToDb = async (
   }
 
   if (billings.length) {
-    const billingRows = billings.map((b) => ({
-      external_id: b.id,
-      serial_no: b.serialNo,
-      date: b.date || null,
-      client_name: b.clientName,
-      nature_of_service: b.natureOfService || '',
-      filing_month: b.filingMonth || '',
-      professional_income: b.professionalIncome || 0,
-      oop_expenses: b.oopExpenses || 0,
-      rcm: b.rcm || 0,
-      tax_amount: b.taxAmount || 0,
-      billing_status: b.billingStatus || '',
-      invoice_number: b.invoiceNumber || '',
-      period: b.period || '',
-      user_name: b.user || '',
-    }));
-    const { error } = await supabase.from('office_billings').upsert(billingRows, { onConflict: 'external_id' });
-    if (error) return { debtors: [], billings: [], error: error.message };
+    // office_billings_external_id_key is a partial unique index (WHERE external_id IS NOT NULL),
+    // which PostgREST ON CONFLICT cannot infer. Match existing external_ids explicitly.
+    const { data: existingBillings, error: bReadErr } = await supabase
+      .from('office_billings')
+      .select('id, external_id')
+      .not('external_id', 'is', null);
+    if (bReadErr) return { debtors: [], billings: [], error: bReadErr.message };
+    const billingIdByExt = new Map(
+      (existingBillings || []).map((r: any) => [String(r.external_id), r.id])
+    );
+
+    const billingUpdates: any[] = [];
+    const billingInserts: any[] = [];
+    for (const b of billings) {
+      const payload = {
+        external_id: b.id,
+        serial_no: b.serialNo,
+        date: b.date || null,
+        client_name: b.clientName,
+        nature_of_service: b.natureOfService || '',
+        filing_month: b.filingMonth || '',
+        professional_income: b.professionalIncome || 0,
+        oop_expenses: b.oopExpenses || 0,
+        rcm: b.rcm || 0,
+        tax_amount: b.taxAmount || 0,
+        billing_status: b.billingStatus || '',
+        invoice_number: b.invoiceNumber || '',
+        period: b.period || '',
+        user_name: b.user || '',
+      };
+      const existingId = b.id ? billingIdByExt.get(b.id) : undefined;
+      if (existingId) billingUpdates.push({ id: existingId, ...payload });
+      else billingInserts.push(payload);
+    }
+    if (billingUpdates.length) {
+      const { error } = await supabase.from('office_billings').upsert(billingUpdates, { onConflict: 'id' });
+      if (error) return { debtors: [], billings: [], error: error.message };
+    }
+    if (billingInserts.length) {
+      const { error } = await supabase.from('office_billings').insert(billingInserts);
+      if (error) return { debtors: [], billings: [], error: error.message };
+    }
   }
 
   const [freshDebtors, freshBillings] = await Promise.all([fetchDebtorsFromDb(), fetchBillingsFromDb()]);
@@ -1236,6 +1287,8 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
     filing_month: entry.filingMonth || '',
     professional_income: entry.professionalIncome,
     oop_expenses: entry.oopExpenses || 0,
+    rcm: entry.rcm || 0,
+    tax_amount: entry.taxAmount || 0,
     billing_status: entry.billingStatus || 'Billed',
     period: entry.period || '',
     user_name: entry.user || '',
@@ -1259,7 +1312,7 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
   };
   // Used when migration 011 (previous_outstanding) has not been applied yet.
   const { previous_outstanding: _po, ...extendedWithoutOutstanding } = extendedFields;
-  const isColumnError = (err: any) => !!err && (err.message?.includes('column') || err.code === '42703' || err.code === 'PGRST204');
+  const isColumnError = isMissingColumnError;
 
   let existingId: string | undefined = isUuid(entry.id) ? entry.id : undefined;
   if (!existingId && entry.invoiceNumber) {
@@ -1272,12 +1325,13 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
   }
 
   if (existingId) {
-    let { error } = await supabase.from('office_billings').update(extendedFields).eq('id', existingId);
+    const updateInvNo = entry.invoiceNumber !== undefined ? { invoice_number: entry.invoiceNumber } : {};
+    let { error } = await supabase.from('office_billings').update({ ...extendedFields, ...updateInvNo }).eq('id', existingId);
     if (isColumnError(error)) {
-      ({ error } = await supabase.from('office_billings').update(extendedWithoutOutstanding).eq('id', existingId));
+      ({ error } = await supabase.from('office_billings').update({ ...extendedWithoutOutstanding, ...updateInvNo }).eq('id', existingId));
     }
     if (isColumnError(error)) {
-      const fallback = await supabase.from('office_billings').update(baseFields).eq('id', existingId);
+      const fallback = await supabase.from('office_billings').update({ ...baseFields, ...updateInvNo }).eq('id', existingId);
       error = fallback.error;
     }
     return error ? { error: error.message } : { id: existingId };
@@ -1308,6 +1362,7 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
 };
 
 export const deleteBillingFromDb = async (idOrInvoiceNo: string): Promise<{ error?: string }> => {
+  if (!idOrInvoiceNo) return { error: 'Missing invoice identifier' };
   if (!isSupabaseConfigured()) {
     const list = readLocalList(BILLINGS_LOCAL_KEY, SAMPLE_BILLINGS);
     writeLocalList(BILLINGS_LOCAL_KEY, list.filter((b) => b.id !== idOrInvoiceNo && b.invoiceNumber !== idOrInvoiceNo));
@@ -1371,7 +1426,7 @@ export const fetchGstReturnsFromDb = async (): Promise<GSTComplianceItem[]> => {
 };
 
 export const markGstFiledInDb = async (id: string, arn: string): Promise<{ error?: string }> => {
-  const filedDate = new Date().toISOString().slice(0, 10);
+  const filedDate = localIsoDate();
   if (!isSupabaseConfigured()) {
     const list = readLocalList<GSTComplianceItem>(GST_LOCAL_KEY, SAMPLE_GST_RETURNS);
     writeLocalList(GST_LOCAL_KEY, list.map((i) => (i.id === id ? { ...i, arnNumber: arn, filedDate, filingStatus: 'Filed' } : i)));
@@ -1589,6 +1644,7 @@ export const saveActivityLogToDb = async (log: ActivityLog): Promise<{ success: 
       const { error } = await supabase.from('activity_logs').insert([dbPayload]);
       if (error) {
         console.warn('Supabase activity log save notice:', error.message);
+        return { success: false, error: error.message };
       }
     }
 
@@ -1825,7 +1881,7 @@ export const clearLocalDataCache = () => {
   try {
     const keep = new Set(['sa_crm_preferences', 'sa_crm_firm_profile', 'sa_crm_whatsapp_templates', 'crm-active-theme']);
     for (const key of Object.keys(localStorage)) {
-      if ((key.startsWith('shameer_crm_') || key.startsWith('sa_crm_')) && !keep.has(key)) localStorage.removeItem(key);
+      if ((key.startsWith('shameer_crm_') || key.startsWith('sa_crm_') || key === 'sa_debtor_excluded_clients' || key.startsWith('inv_meta_') || key.startsWith('inv_lines_')) && !keep.has(key)) localStorage.removeItem(key);
     }
   } catch {
     /* storage unavailable */

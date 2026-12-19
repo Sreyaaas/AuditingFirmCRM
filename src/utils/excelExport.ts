@@ -23,11 +23,13 @@ export function exportDebtorsAndGSTWorkbook(debtors: DebtorRecord[], billings: O
 
   // ---------------------------------------------------- billing sheets, one per month
   const periods = Array.from(new Set(billings.map((b) => b.period).filter(Boolean) as string[])).sort();
+  const spansMultipleFys = new Set(months.map(fyLabelFor)).size > 1 || new Set(periods.map(fyLabelFor)).size > 1;
+  const usedSheets = new Set<string>();
   for (const period of periods) {
     const rows = billings.filter((b) => b.period === period).sort((a, b) => a.serialNo - b.serialNo);
     const aoa: (string | number)[][] = [
       ['', '', 'Office Billing'],
-      ['', '', fy],
+      ['', '', fyLabelFor(period)],
       [],
       [],
       ['Serial No.', 'Date', 'Name of Client', 'Nature of service', 'Filing Month', 'Professional income', 'Rcm', 'Tax Amount', 'OOP expenses', 'Billing status', 'User', 'Invoice number'],
@@ -48,8 +50,12 @@ export function exportDebtorsAndGSTWorkbook(debtors: DebtorRecord[], billings: O
     ];
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws['!cols'] = [{ wch: 9 }, { wch: 12 }, { wch: 32 }, { wch: 24 }, { wch: 12 }, { wch: 18 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 16 }];
-    const [, m] = period.split('-').map(Number);
-    XLSX.utils.book_append_sheet(wb, ws, MONTH_NAMES[m - 1] || period);
+    const [y, m] = period.split('-').map(Number);
+    const baseName = MONTH_NAMES[m - 1] || period;
+    let sheetName = spansMultipleFys ? `${baseName} ${y}` : baseName;
+    if (usedSheets.has(sheetName)) sheetName = `${baseName} ${period}`;
+    usedSheets.add(sheetName);
+    XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
   }
 
   // ---------------------------------------------------- debtors sheet
@@ -57,7 +63,8 @@ export function exportDebtorsAndGSTWorkbook(debtors: DebtorRecord[], billings: O
   const headerRow: (string | number)[] = ['', 'S.No', 'Client Name'];
   const totalsRow: (string | number)[] = ['', '', 'Total'];
   for (const key of months) {
-    monthRow.push(MONTH_NAMES[Number(key.split('-')[1]) - 1], '', '');
+    const [ky, km] = key.split('-').map(Number);
+    monthRow.push(spansMultipleFys ? `${MONTH_NAMES[km - 1]} ${ky}` : MONTH_NAMES[km - 1], '', '');
     headerRow.push('Outstanding Amount', 'Payment cleared', 'Current billing');
     const sum = (f: 'opening' | 'received' | 'billed') => debtors.reduce((a, d) => a + (monthOf(d, key)?.[f] || 0), 0);
     totalsRow.push(sum('opening'), sum('received'), sum('billed'));

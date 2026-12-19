@@ -29,13 +29,18 @@ const monthIndex = (text: unknown): number => {
   return MONTHS.indexOf(t.slice(0, 3));
 };
 
+const isSummaryRow = (name: string): boolean => /^(grand\s*total|sub\s*-?\s*total|totals?)$/i.test(name.trim());
+
 const num = (v: unknown): number => {
   if (typeof v === 'number' && isFinite(v)) return v;
   if (typeof v === 'string') {
-    const cleaned = v.replace(/[₹,\s]/g, '');
+    const trimmed = v.trim();
+    const isParenNeg = /^\(.*\)$/.test(trimmed);
+    const cleaned = trimmed.replace(/[₹,\s()]/g, '');
     if (cleaned === '' || cleaned === '-') return 0;
     const n = Number(cleaned);
-    return isFinite(n) ? n : 0;
+    if (!isFinite(n)) return 0;
+    return isParenNeg ? -Math.abs(n) : n;
   }
   return 0;
 };
@@ -65,15 +70,33 @@ const monthKey = (idx: number, fyStart: number): string => {
   return `${year}-${String(idx + 1).padStart(2, '0')}`;
 };
 
-/** Excel serial number or dd/mm/yyyy text → ISO date (yyyy-mm-dd), or '' if not a date. */
+/** Excel serial number, ISO yyyy-mm-dd, or dd/mm/yyyy text → ISO date (yyyy-mm-dd), or '' if not a date. */
 const toIsoDate = (v: unknown): string => {
   if (typeof v === 'number' && v > 20000 && v < 80000) {
     const d = XLSX.SSF.parse_date_code(v);
     if (d) return `${d.y}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}`;
   }
-  const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text(v));
+  const s = text(v);
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(s);
   if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
   return '';
+};
+
+/** Parses a month heading like "November", "November 2025", or "Nov '25" into 'YYYY-MM'. */
+const monthKeyFromHeader = (header: unknown, fyStart: number): string => {
+  const s = text(header);
+  const idx = monthIndex(s);
+  if (idx < 0) return '';
+  const ym = /(20\d{2}|'\d{2}|\b\d{2}\b)/.exec(s.slice(3));
+  if (ym) {
+    const raw = ym[1].replace("'", '');
+    const y = Number(raw);
+    const fullYear = y < 100 ? 2000 + y : y;
+    return `${fullYear}-${String(idx + 1).padStart(2, '0')}`;
+  }
+  return monthKey(idx, fyStart);
 };
 
 const slug = (s: string) =>
@@ -94,21 +117,25 @@ function parseDebtorsSheet(ws: XLSX.WorkSheet, fyStart: number, warnings: string
   const monthRow = rows[headerIdx - 1];
 
   const blocks: { col: number; key: string }[] = [];
+  const seenBlockKeys = new Set<string>();
   monthRow.forEach((cell, col) => {
-    const idx = monthIndex(cell);
-    if (idx >= 0) blocks.push({ col, key: monthKey(idx, fyStart) });
+    const key = monthKeyFromHeader(cell, fyStart);
+    if (key && !seenBlockKeys.has(key)) {
+      seenBlockKeys.add(key);
+      blocks.push({ col, key });
+    }
   });
   if (blocks.length === 0) {
     warnings.push('Debtors sheet: no month headings found above the "Client Name" row.');
     return [];
   }
-  const allMonths = blocks.map((b) => b.key).sort();
+  const allMonths = Array.from(new Set(blocks.map((b) => b.key))).sort();
 
   const records: DebtorRecord[] = [];
   for (let r = headerIdx + 1; r < rows.length; r++) {
     const row = rows[r];
     const name = text(row[nameCol]);
-    if (!name) continue;
+    if (!name || isSummaryRow(name)) continue;
 
     const entered = new Map<string, DebtorMonth>();
     for (const b of blocks) {
@@ -132,8 +159,12 @@ function parseDebtorsSheet(ws: XLSX.WorkSheet, fyStart: number, warnings: string
     }
 
     // Every account covers the same months so month views line up; balances carry forward.
-    const months: DebtorMonth[] = allMonths.map((key, i) => entered.get(key) || { month: key, opening: i === 0 ? 0 : NaN, received: 0, billed: 0 });
-    if (isNaN(months[0].opening)) months[0].opening = 0;
+    // If a client starts in month 2+ with blank earlier months, preserve that first opening balance.
+    const firstEntered = allMonths.map((k) => entered.get(k)).find(Boolean);
+    const seedOpening = firstEntered && entered.get(allMonths[0]) === undefined ? firstEntered.opening : 0;
+    const months: DebtorMonth[] = allMonths.map((key, i) =>
+      entered.get(key) || { month: key, opening: i === 0 ? seedOpening : 0, received: 0, billed: 0 }
+    );
 
     const sNo = Number(row[nameCol - 1]) || records.length + 1;
     records.push(
@@ -174,15 +205,16 @@ function parseBillingSheet(name: string, ws: XLSX.WorkSheet, fyStart: number): O
     user: col(/^user/),
     invoice: col(/invoice/),
   };
+  const keyFromSheet = monthKeyFromHeader(name, fyStart);
   const idx = monthIndex(name);
-  const period = idx >= 0 ? monthKey(idx, fyStart) : '';
+  const period = keyFromSheet || (idx >= 0 ? monthKey(idx, fyStart) : '');
   const get = (row: unknown[], i: number) => (i >= 0 ? row[i] : '');
 
   const out: OfficeBillingEntry[] = [];
   for (let r = headerIdx + 1; r < rows.length; r++) {
     const row = rows[r];
     const client = text(get(row, c.client));
-    if (!client) continue;
+    if (!client || isSummaryRow(client)) continue;
     const status = text(get(row, c.status));
     out.push({
       id: `bill-${period || slug(name)}-${r}`,
@@ -195,7 +227,7 @@ function parseBillingSheet(name: string, ws: XLSX.WorkSheet, fyStart: number): O
       rcm: num(get(row, c.rcm)) || undefined,
       taxAmount: num(get(row, c.tax)) || undefined,
       oopExpenses: num(get(row, c.oop)),
-      billingStatus: (['Billed', 'Pending', 'Received'].includes(status) ? status : '') as OfficeBillingEntry['billingStatus'],
+      billingStatus: (['Billed', 'Pending', 'Partially Paid', 'Received'].includes(status) ? status : '') as OfficeBillingEntry['billingStatus'],
       user: text(get(row, c.user)),
       invoiceNumber: text(get(row, c.invoice)),
       period,
@@ -204,8 +236,13 @@ function parseBillingSheet(name: string, ws: XLSX.WorkSheet, fyStart: number): O
   return out;
 }
 
+const currentFyStart = (): number => {
+  const d = new Date();
+  return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+};
+
 /** Parses a workbook already read by the xlsx library. */
-export function parseDebtorWorkbook(wb: XLSX.WorkBook, fallbackFyStart = new Date().getFullYear()): DebtorWorkbookResult {
+export function parseDebtorWorkbook(wb: XLSX.WorkBook, fallbackFyStart = currentFyStart()): DebtorWorkbookResult {
   const warnings: string[] = [];
   const fyStart = detectFyStart(wb) ?? fallbackFyStart;
   const debtorSheet = wb.SheetNames.find((n) => /debtor/i.test(n));

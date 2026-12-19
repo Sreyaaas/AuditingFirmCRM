@@ -120,10 +120,12 @@ export const ITRFilingsManager: React.FC<ITRFilingsManagerProps> = ({
 
     try {
       const [y, m, d] = dueDateStr.split('-').map(Number);
+      if (!y || !m || !d) throw new Error('Invalid date');
       const target = new Date(y, m - 1, d);
       target.setHours(0, 0, 0, 0);
       const diffTime = target.getTime() - today.getTime();
       const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+      if (!Number.isFinite(diffDays)) throw new Error('Invalid date');
 
       if (diffDays < 0) {
         return {

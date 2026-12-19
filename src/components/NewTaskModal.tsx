@@ -161,7 +161,7 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
       return iso(new Date(y, m, 20));
     }
     if (cat === 'quarterly') {
-      return iso(new Date(y, m + 1, 31));
+      return iso(new Date(y, m + 2, 0));
     }
     if (cat === 'annual') {
       if (service.includes('Audit')) return iso(new Date(y, 9, 31)); // 31 Oct
@@ -175,12 +175,12 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
 
   const getDefaultPeriod = (cat: TaskCategory) => {
     const prevMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    if (cat === 'monthly') return prevMonth.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    if (cat === 'monthly') return prevMonth.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
     if (cat === 'quarterly') {
       // The quarter just ended (returns are filed for the previous quarter).
       const q = new Date(today.getFullYear(), today.getMonth() - 3, 1);
-      const names = ['Q4 (Jan - Mar', 'Q1 (Apr - Jun', 'Q2 (Jul - Sep', 'Q3 (Oct - Dec'];
-      return `${names[Math.floor(q.getMonth() / 3)]} ${q.getFullYear()})`;
+      const names = ['Q4 (Jan-Mar)', 'Q1 (Apr-Jun)', 'Q2 (Jul-Sep)', 'Q3 (Oct-Dec)'];
+      return names[Math.floor(q.getMonth() / 3)];
     }
     if (cat === 'annual') return `FY ${fyLabel(CURRENT_FY_START - 1)}`;
     if (cat === 'weekly') return `Week ${Math.ceil(today.getDate() / 7)} (${today.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })})`;

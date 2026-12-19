@@ -42,7 +42,7 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
     if (!isOpen) return;
     if (invoice) {
       const due = invoiceBalanceDueOf(invoice);
-      setAmountInput(due > 0 ? String(due) : String(invoiceTotalOf(invoice)));
+      setAmountInput(due > 0 ? String(due) : '');
       setPaymentMode(invoice.paymentMode || 'UPI');
       setBankAccount((invoice.bankAccount as any) || 'Office BOB');
       setReference('');
@@ -74,6 +74,8 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
         await onConfirmDebtor(debtor, amount, paymentMode, ref, bank);
       }
       onClose();
+    } catch (err: any) {
+      console.error('Payment save error:', err);
     } finally {
       setSaving(false);
     }

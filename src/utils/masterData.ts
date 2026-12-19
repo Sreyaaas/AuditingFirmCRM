@@ -202,7 +202,7 @@ export const autoAdvanceMasterDataToIST = (
 
     const targetPeriod = defaultPeriodForCadence(tab.cadence);
     const periods = collectPeriodsForCategory(catRecords, tab.id);
-    const latest = periods[periods.length - 1] || targetPeriod;
+    const latest = periods[0] || targetPeriod;
     if (comparePeriodKeys(latest, targetPeriod) >= 0) continue;
 
     const prevSnapshot = nextRecords;
