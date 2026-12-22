@@ -2,7 +2,7 @@
 
 Project `nnndhmwzrwbtmojflmma`. This is the live database and the office is using it. Follow the steps in order and stop at the first error. Do not fix or edit anything yourself: send me the exact error. Never paste client names, usernames or passwords in your reply, only counts.
 
-1. **Full backup first.** Take one from Dashboard → Database → Backups, or run `pg_dump "$env:DATABASE_URL" --format=custom --file=crm_prod_backup.dump`. Confirm the file exists and is not empty (give its size), and that `pg_restore --list crm_prod_backup.dump` works. Do not go on without this.
+1. **Full backup first.** The owner takes it with `pg_dump` (schemas `public` and `auth`) into the `crm-backups` folder in their user folder, never inside this project. Confirm the newest `.dump` file there is not empty (give its size), and that `pg_restore --list` on it works and lists table data for `public.clients`, `public.tasks`, `public.debtor_records`, `public.office_billings`, `public.master_data_records` and `auth.users`. Do not go on without this.
 2. **Record the counts before:** rows in `clients`, `tasks`, `itr_filings`, `debtor_records`, `office_billings`, `master_data_records`, `tickets`, `profiles`; `sum(current_balance)` of `debtor_records`; the number of tasks with no `client_id`; the number of non-empty `password` values in `master_data_records` and of non-empty `gst_password`, `it_password` and `traces_password` values in `clients`.
 3. Confirm the extension `supabase_vault` is enabled (`select count(*) from vault.secrets` works). If not, enable it from Dashboard → Database → Extensions.
 4. From the project folder on this computer (branch `feat/dec-2026-client-changes`, not pushed yet), run these files exactly as they are, one at a time, in this order:

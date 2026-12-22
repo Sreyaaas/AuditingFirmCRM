@@ -25,3 +25,7 @@ dist-ssr
 
 .env
 .env.*
+
+# Database backups hold client data
+*.dump
+*.backup
