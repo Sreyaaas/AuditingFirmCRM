@@ -423,7 +423,7 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
       } else {
         showBackupMsg(summary ? `Restored ${summary}` : 'Backup restored');
       }
-      await onAfterRestore?.(summary || 'All datasets');
+      if (summary) await onAfterRestore?.(summary);
       if (isConnected) await loadDbBackups();
     } catch (err: any) {
       showBackupMsg(err?.message || 'Restore failed', true);
@@ -1087,6 +1087,7 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
                             try {
                               const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
                               const parsed = parseDebtorWorkbook(wb);
+                              if (parsed.records.length === 0) return showBackupMsg(parsed.warnings[0] || 'No debtor accounts were found in this file', true);
                               const result = await onImportDebtors(parsed);
                               if (result && result.error) {
                                 showBackupMsg(result.error, true);
@@ -1124,7 +1125,7 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
                   ? `Last downloaded on this computer: ${new Date(lastBackup).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}${backupAgeDays && backupAgeDays > 7 ? ` (${backupAgeDays} days ago). A weekly copy is recommended.` : ''}`
                   : 'No backup downloaded on this computer yet. A weekly copy is recommended.'}
               </p>
-              <MetricGrid className="grid-cols-2 sm:grid-cols-5 shadow-none">
+              <MetricGrid className="grid-cols-2 sm:grid-cols-5 max-sm:[&>:last-child:nth-child(odd)]:col-span-2 shadow-none">
                 <Metric label="Clients" value={clients.length} className="py-3" />
                 <Metric label="Tasks" value={monthlyTasks.length} className="py-3" />
                 <Metric label="Debtors" value={debtors.length} className="py-3" />

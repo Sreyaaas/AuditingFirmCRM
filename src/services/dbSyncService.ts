@@ -63,7 +63,8 @@ import {
   SAMPLE_TASKS,
   SAMPLE_TICKETS,
 } from '../data/sampleData';
-import { mergeDebtorChange, recalcDebtor } from '../utils/debtors';
+import { keepLaterMonths, mergeDebtorChange, recalcDebtor } from '../utils/debtors';
+import { mergeMasterChange } from '../utils/masterData';
 
 /**
  * Browser copies of the data are only for local sample mode. With a database connected nothing is
@@ -86,6 +87,17 @@ const saveTolerant = async <R extends { error: any }>(
   if (!isMissingColumnError(res.error)) return res;
   return run(Object.fromEntries(Object.entries(payload).filter(([k]) => !newColumns.includes(k))));
 };
+
+/**
+ * The columns this edit really changed. Only those are written, so an edit never puts back an older
+ * value of something a colleague changed meanwhile (for example a status set while a dialog was open).
+ */
+const changedColumns = (after: Record<string, any>, before?: Record<string, any>): Record<string, any> =>
+  before ? Object.fromEntries(Object.entries(after).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k]))) : after;
+
+/** Time stored for a date the work was filed on; now when it was filed just now. */
+const filedAt = (done: boolean, date?: string): string | null => (!done ? null : date ? new Date(`${date}T12:00:00`).toISOString() : new Date().toISOString());
+const taskDone = (status?: string) => status === 'Filed' || status === 'Completed';
 
 /** Database id of a staff member, or null when nobody is assigned. */
 const staffIdOrNull = (id?: string | null): string | null => (isUuid(id) ? id! : id && STAFF_ID_MAP[id] ? STAFF_ID_MAP[id] : null);
@@ -491,7 +503,7 @@ const nextStoredNumber = async (table: 'clients' | 'tickets', column: string, pr
  */
 export const saveClientToDb = async (
   client: Client,
-  { restore = false }: { restore?: boolean } = {}
+  { restore = false, before }: { restore?: boolean; before?: Client } = {}
 ): Promise<{ success: boolean; id?: string; clientCode?: string; error?: string }> => {
   try {
     const local = cache.getItem('shameer_crm_clients_local');
@@ -503,33 +515,32 @@ export const saveClientToDb = async (
     let clientCode = client.clientCode;
 
     if (isSupabaseConfigured()) {
-      const basePayload: any = {
-        client_code: client.clientCode,
-        name: client.name,
-        trade_name: client.tradeName,
-        entity_type: client.entityType,
-        gstin: client.gstin,
-        pan: client.pan,
-        contact_person: client.contactPerson,
-        phone: client.phone,
-        email: client.email,
-        is_recurring_gst: client.isRecurringGST,
-        is_recurring_statutory: client.isRecurringStatutory,
-        assigned_staff_id: staffIdOrNull(client.assignedStaffId),
-        monthly_audit_fee: client.monthlyAuditFee,
-        city: client.city,
-        onedrive_folder_url: client.oneDriveFolderUrl,
-        status: client.status,
-        updated_at: new Date().toISOString()
-      };
-
+      const row = (c: Client) => ({
+        client_code: c.clientCode,
+        name: c.name,
+        trade_name: c.tradeName,
+        entity_type: c.entityType,
+        gstin: c.gstin,
+        pan: c.pan,
+        contact_person: c.contactPerson,
+        phone: c.phone,
+        email: c.email,
+        is_recurring_gst: c.isRecurringGST,
+        is_recurring_statutory: c.isRecurringStatutory,
+        assigned_staff_id: staffIdOrNull(c.assignedStaffId),
+        monthly_audit_fee: c.monthlyAuditFee,
+        city: c.city,
+        onedrive_folder_url: c.oneDriveFolderUrl,
+        status: c.status,
+        partner_name: c.partnerName || null,
+        partner_phone: c.partnerPhone || null,
+        secondary_phone: c.secondaryPhone || null,
+        gst_username: c.gstUsername || null,
+        it_username: c.itUsername || null,
+      });
       const extendedPayload = {
-        ...basePayload,
-        partner_name: client.partnerName || null,
-        partner_phone: client.partnerPhone || null,
-        secondary_phone: client.secondaryPhone || null,
-        gst_username: client.gstUsername || null,
-        it_username: client.itUsername || null,
+        ...changedColumns(row(client), before && row(before)),
+        updated_at: new Date().toISOString(),
         // Passwords are sent only when one was typed; the database moves them into the password vault.
         ...(client.gstPassword ? { gst_password: client.gstPassword } : {}),
         ...(client.itPassword ? { it_password: client.itPassword } : {}),
@@ -731,7 +742,7 @@ export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolea
         client_id: clientUuid,
         client_name: (task.tradeName || task.clientName || '').trim() || null,
         priority: task.priority || 'Normal',
-        filed_at: task.status === 'Filed' || task.status === 'Completed' ? new Date().toISOString() : null,
+        filed_at: filedAt(taskDone(task.status), task.filedDate),
         filing_type: task.filingType,
         period: task.period,
         assigned_staff_id: staffUuid,
@@ -845,7 +856,7 @@ export const saveTasksToDb = async (tasks: MonthlyTask[]): Promise<{ ids?: strin
 const NOT_SAVED_YET = 'This item is still being saved. Wait a moment, refresh the page and try again.';
 const NO_ROW_UPDATED = 'Nothing was changed in the database (the item may have been deleted, or you may not have permission). Refresh the page.';
 
-export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: boolean; error?: string }> => {
+export const updateTaskInDb = async (task: MonthlyTask, before?: MonthlyTask): Promise<{ success: boolean; error?: string }> => {
   try {
     const local = cache.getItem(TASKS_LOCAL_KEY);
     if (local) {
@@ -855,40 +866,28 @@ export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: bool
     if (!isSupabaseConfigured()) return { success: true };
     if (!isUuid(task.id)) return { success: false, error: NOT_SAVED_YET };
 
-    let clientUuid: string | null = isUuid(task.clientId) ? task.clientId : null;
-    if (!clientUuid && (task.tradeName || task.clientName)) {
-      const lookupName = (task.tradeName || task.clientName).trim();
-      const quotedLike = quotePostgrestVal(escapeLikeExact(lookupName));
-      const { data: matchedClient } = await supabase
-        .from('clients')
-        .select('id')
-        .or(`trade_name.ilike.${quotedLike},name.ilike.${quotedLike}`)
-        .limit(1)
-        .maybeSingle();
-      if (matchedClient?.id) clientUuid = matchedClient.id;
-    }
+    const row = (t: MonthlyTask) => ({
+      client_id: isUuid(t.clientId) ? t.clientId : null,
+      client_name: (t.tradeName || t.clientName || '').trim() || null,
+      priority: t.priority || 'Normal',
+      filing_type: t.filingType,
+      period: t.period,
+      assigned_staff_id: staffIdOrNull(t.assignedStaffId),
+      status: t.status,
+      due_date: t.dueDate,
+      phone: t.phone || null,
+      financial_year: t.financialYear || null,
+      assignment_title: t.assignmentTitle || null,
+      estimated_fee: t.estimatedFee || 0,
+      notes: t.notes || null,
+      arn_number: t.arnNumber || null,
+      tax_payable: t.taxPayable || 0,
+    });
+    const changes: Record<string, any> = changedColumns(row(task), before && row(before));
+    if (before && taskDone(before.status) !== taskDone(task.status)) changes.filed_at = filedAt(taskDone(task.status));
 
-    const { data: updatedRows, error } = await saveTolerant(
-      {
-        client_id: clientUuid,
-        client_name: (task.tradeName || task.clientName || '').trim() || null,
-        priority: task.priority || 'Normal',
-        filing_type: task.filingType,
-        period: task.period,
-        assigned_staff_id: staffIdOrNull(task.assignedStaffId),
-        status: task.status,
-        due_date: task.dueDate,
-        phone: task.phone || null,
-        financial_year: task.financialYear || null,
-        assignment_title: task.assignmentTitle || null,
-        estimated_fee: task.estimatedFee || 0,
-        notes: task.notes || null,
-        arn_number: task.arnNumber || null,
-        tax_payable: task.taxPayable || 0,
-        updated_at: new Date().toISOString(),
-      },
-      TASK_NEW_COLUMNS,
-      (p) => supabase.from('tasks').update(p).eq('id', task.id).select('id')
+    const { data: updatedRows, error } = await saveTolerant({ ...changes, updated_at: new Date().toISOString() }, TASK_NEW_COLUMNS, (p) =>
+      supabase.from('tasks').update(p).eq('id', task.id).select('id')
     );
     if (error) return { success: false, error: error.message };
     return updatedRows && updatedRows.length > 0 ? { success: true } : { success: false, error: NO_ROW_UPDATED };
@@ -900,7 +899,9 @@ export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: bool
 export const updateTaskStatusInDb = async (
   taskId: string, 
   newStatus: FilingStatus, 
-  arnNumber?: string
+  arnNumber?: string,
+  /** Already filed before this change: the first filing date stays. */
+  keepFiledDate = false
 ): Promise<{ success: boolean; error?: string }> => {
   try {
     const local = cache.getItem(TASKS_LOCAL_KEY);
@@ -922,7 +923,7 @@ export const updateTaskStatusInDb = async (
         updated_at: new Date().toISOString()
       };
       if (arnNumber) updates.arn_number = arnNumber;
-      updates.filed_at = newStatus === 'Filed' || newStatus === 'Completed' ? new Date().toISOString() : null;
+      if (!keepFiledDate) updates.filed_at = filedAt(taskDone(newStatus));
 
       const { data: rows, error } = await saveTolerant(updates, TASK_NEW_COLUMNS, (p) =>
         supabase.from('tasks').update(p).eq('id', taskId).select('id')
@@ -1019,6 +1020,7 @@ export const saveItrFilingToDb = async (itr: ITRFiling): Promise<{ success: bool
         acknowledgment_no: itr.acknowledgmentNo || null,
         phone: itr.phone || null,
         priority: itr.priority || 'Normal',
+        filed_at: filedAt(itr.status === 'Filed & e-Verified', itr.filedDate),
         updated_at: new Date().toISOString()
       };
 
@@ -1035,7 +1037,7 @@ export const saveItrFilingToDb = async (itr: ITRFiling): Promise<{ success: bool
   }
 };
 
-export const updateItrFilingInDb = async (itr: ITRFiling): Promise<{ success: boolean; error?: string }> => {
+export const updateItrFilingInDb = async (itr: ITRFiling, before?: ITRFiling): Promise<{ success: boolean; error?: string }> => {
   try {
     const local = cache.getItem('shameer_crm_itr_filings_v2');
     if (local) {
@@ -1044,18 +1046,18 @@ export const updateItrFilingInDb = async (itr: ITRFiling): Promise<{ success: bo
     }
     if (!isSupabaseConfigured()) return { success: true };
     if (!isUuid(itr.id)) return { success: false, error: NOT_SAVED_YET };
+    const row = (i: ITRFiling) => ({
+      itr_form: i.itrForm,
+      priority: i.priority || 'Normal',
+      assigned_staff_id: staffIdOrNull(i.assignedStaffId),
+      due_date: i.dueDate,
+      regime: i.regime,
+      tax_liability_or_refund: i.taxLiabilityOrRefund || 0,
+      acknowledgment_no: i.acknowledgmentNo || null,
+      phone: i.phone || null,
+    });
     const { data: rows, error } = await saveTolerant(
-      {
-        itr_form: itr.itrForm,
-        priority: itr.priority || 'Normal',
-        assigned_staff_id: staffIdOrNull(itr.assignedStaffId),
-        due_date: itr.dueDate,
-        regime: itr.regime,
-        tax_liability_or_refund: itr.taxLiabilityOrRefund || 0,
-        acknowledgment_no: itr.acknowledgmentNo || null,
-        phone: itr.phone || null,
-        updated_at: new Date().toISOString(),
-      },
+      { ...changedColumns(row(itr), before && row(before)), updated_at: new Date().toISOString() },
       ITR_NEW_COLUMNS,
       (p) => supabase.from('itr_filings').update(p).eq('id', itr.id).select('id')
     );
@@ -1069,7 +1071,8 @@ export const updateItrFilingInDb = async (itr: ITRFiling): Promise<{ success: bo
 export const updateItrFilingStatusInDb = async (
   id: string,
   newStatus: ITRStatus,
-  ackNo?: string
+  ackNo?: string,
+  keepFiledDate = false
 ): Promise<{ success: boolean; error?: string }> => {
   try {
     const local = cache.getItem('shameer_crm_itr_filings_v2');
@@ -1091,7 +1094,7 @@ export const updateItrFilingStatusInDb = async (
         updated_at: new Date().toISOString()
       };
       if (ackNo) updates.acknowledgment_no = ackNo;
-      updates.filed_at = newStatus === 'Filed & e-Verified' ? new Date().toISOString() : null;
+      if (!keepFiledDate) updates.filed_at = filedAt(newStatus === 'Filed & e-Verified');
 
       const { data: rows, error } = await saveTolerant(updates, ITR_NEW_COLUMNS, (p) =>
         supabase.from('itr_filings').update(p).eq('id', id).select('id')
@@ -1204,7 +1207,8 @@ const mapDebtorRow = (row: any, sNo: number): DebtorRecord =>
  */
 export const saveDebtorToDb = async (
   debtor: DebtorRecord,
-  before?: DebtorRecord
+  before?: DebtorRecord,
+  options: { restore?: boolean } = {}
 ): Promise<{ id?: string; saved?: DebtorRecord; error?: string }> => {
   if (!isSupabaseConfigured()) {
     const list = readLocalList<DebtorRecord>(DEBTORS_LOCAL_KEY, SAMPLE_DEBTORS);
@@ -1212,12 +1216,7 @@ export const saveDebtorToDb = async (
     return { id: debtor.id };
   }
   const payload = debtorPayload(debtor);
-  if (isUuid(debtor.id)) {
-    if (!before) {
-      const { data: rows, error } = await supabase.from('debtor_records').update(payload).eq('id', debtor.id).select('id');
-      if (error) return { error: error.message };
-      return rows && rows.length > 0 ? { id: debtor.id } : { error: NO_ROW_UPDATED };
-    }
+  if (isUuid(debtor.id) && before) {
     for (let attempt = 0; attempt < 5; attempt++) {
       const { data: row, error: readErr } = await supabase.from('debtor_records').select('*').eq('id', debtor.id).maybeSingle();
       if (readErr) return { error: readErr.message };
@@ -1231,26 +1230,37 @@ export const saveDebtorToDb = async (
     }
     return { error: 'The account could not be updated. Refresh the page and try again.' };
   }
+  if (isUuid(debtor.id)) {
+    const { data: rows, error } = await supabase.from('debtor_records').update(payload).eq('id', debtor.id).select('id');
+    if (error) return { error: error.message };
+    if (rows && rows.length > 0) return { id: debtor.id };
+    if (!options.restore) return { error: NO_ROW_UPDATED };
+    // The account was deleted after the backup: it is added again below.
+  }
 
-  // Match by client_name (unique index on lower(client_name)) with LIKE wildcards escaped
-  const { data: existing } = await supabase
+  const { data: existing, error: findErr } = await supabase
     .from('debtor_records')
-    .select('id')
+    .select('*')
     .ilike('client_name', escapeLikeExact(debtor.clientName.trim()))
     .limit(1)
     .maybeSingle();
+  if (findErr) return { error: findErr.message };
 
-  if (existing?.id) {
-    const { error } = await supabase.from('debtor_records').update(payload).eq('id', existing.id);
+  if (existing?.id && options.restore) {
+    const { id: _id, ...fields } = payload as Record<string, unknown>;
+    const { error } = await supabase.from('debtor_records').update(fields).eq('id', existing.id);
     return error ? { error: error.message } : { id: existing.id };
   }
+  if (existing?.id) {
+    // Somebody else has just added this account. Its history is never replaced by an empty new one.
+    const found = mapDebtorRow(existing, debtor.sNo);
+    if (debtor.currentBalance !== 0) return { error: `${found.clientName} already has an account. Refresh the page to see it.` };
+    if (!found.clientId && debtor.clientId) return saveDebtorToDb({ ...found, clientId: debtor.clientId }, found);
+    return { id: found.id, saved: found };
+  }
 
-  const { data: inserted, error } = await supabase
-    .from('debtor_records')
-    .insert(payload)
-    .select('id')
-    .single();
-  return error ? { error: error.message } : { id: inserted?.id };
+  const { data: inserted, error } = await supabase.from('debtor_records').insert(payload).select('*').single();
+  return error ? { error: error.message } : { id: inserted?.id, saved: mapDebtorRow(inserted, debtor.sNo) };
 };
 
 /** Syncs a batch of newly created client debtor accounts into Supabase without overwriting existing ones. */
@@ -1265,7 +1275,7 @@ export const syncMissingDebtorsToDb = async (debtors: DebtorRecord[]): Promise<{
     return { debtors: merged };
   }
 
-  const { data: existing, error: readErr } = await supabase.from('debtor_records').select('id, client_name');
+  const { data: existing, error: readErr } = await fetchAllRows((from, to) => supabase.from('debtor_records').select('id, client_name').order('id').range(from, to));
   if (readErr) return { error: readErr.message };
   const existingNames = new Set((existing || []).map((r: any) => String(r.client_name).trim().toLowerCase()));
   const inserts = debtors
@@ -1297,13 +1307,14 @@ export const importDebtorWorkbookToDb = async (
     return { debtors, billings: nextBillings };
   }
 
-  const { data: existing, error: readErr } = await supabase.from('debtor_records').select('id, client_name');
+  const { data: existing, error: readErr } = await fetchAllRows((from, to) => supabase.from('debtor_records').select('*').order('id').range(from, to));
   if (readErr) return { debtors: [], billings: [], error: readErr.message };
-  const idByName = new Map((existing || []).map((r: any) => [String(r.client_name).trim().toLowerCase(), r.id]));
+  const rowByName = new Map((existing || []).map((r: any) => [String(r.client_name).trim().toLowerCase(), r]));
 
   const rows = debtors.map((d) => {
-    const id = idByName.get(d.clientName.trim().toLowerCase());
-    return { ...debtorPayload(d), ...(id ? { id } : {}) };
+    const row = rowByName.get(d.clientName.trim().toLowerCase());
+    if (!row) return debtorPayload(d);
+    return { ...debtorPayload(keepLaterMonths(d, mapDebtorRow(row, d.sNo))), id: row.id, client_id: row.client_id };
   });
   const updates = rows.filter((r: any) => r.id);
   const inserts = rows.filter((r: any) => !r.id);
@@ -1319,10 +1330,9 @@ export const importDebtorWorkbookToDb = async (
   if (billings.length) {
     // office_billings_external_id_key is a partial unique index (WHERE external_id IS NOT NULL),
     // which PostgREST ON CONFLICT cannot infer. Match existing external_ids explicitly.
-    const { data: existingBillings, error: bReadErr } = await supabase
-      .from('office_billings')
-      .select('id, external_id')
-      .not('external_id', 'is', null);
+    const { data: existingBillings, error: bReadErr } = await fetchAllRows((from, to) =>
+      supabase.from('office_billings').select('id, external_id').not('external_id', 'is', null).order('id').range(from, to)
+    );
     if (bReadErr) return { debtors: [], billings: [], error: bReadErr.message };
     const billingIdByExt = new Map(
       (existingBillings || []).map((r: any) => [String(r.external_id), r.id])
@@ -1396,6 +1406,7 @@ export const fetchBillingsFromDb = async (): Promise<OfficeBillingEntry[]> => {
       rcm: Number(r.rcm) || undefined,
       taxAmount: Number(r.tax_amount) || undefined,
       advanceReceived: Number(r.advance_received) || undefined,
+      advanceBooked: r.advance_booked === null || r.advance_booked === undefined ? undefined : Number(r.advance_booked),
       previousOutstanding: Number(r.previous_outstanding) || undefined,
       receivedAmount: r.received_amount !== undefined && r.received_amount !== null ? Number(r.received_amount) : undefined,
       billingStatus: r.billing_status || '',
@@ -1421,12 +1432,12 @@ export const INVOICE_NUMBER_TAKEN = 'INVOICE_NUMBER_TAKEN';
 
 /**
  * Saves an invoice. `isNew` never touches an existing row: if somebody else has just used the
- * number, nothing is written and `nextNumber` holds the next free one. `expectedReceived` stops a
- * payment from overwriting one that another person recorded on the same invoice.
+ * number, nothing is written and `nextNumber` holds the next free one. `restore` puts back an
+ * invoice from a backup under its own id. Changes to money go through `saveMoney`.
  */
 export const saveBillingToDb = async (
   entry: OfficeBillingEntry,
-  options: { isNew?: boolean; expectedReceived?: number } = {}
+  options: { isNew?: boolean; restore?: boolean } = {}
 ): Promise<{ id?: string; error?: string; nextNumber?: string }> => {
   if (!isSupabaseConfigured()) {
     const list = readLocalList(BILLINGS_LOCAL_KEY, SAMPLE_BILLINGS);
@@ -1457,6 +1468,7 @@ export const saveBillingToDb = async (
     client_id: entry.clientId || null,
     debtor_id: entry.debtorId || null,
     advance_received: entry.advanceReceived || 0,
+    ...(entry.advanceBooked === undefined ? {} : { advance_booked: entry.advanceBooked }),
     received_amount: entry.receivedAmount || 0,
     payment_mode: entry.paymentMode || '',
     bank_account: entry.bankAccount || '',
@@ -1497,10 +1509,10 @@ export const saveBillingToDb = async (
   if (existingId) {
     const updateInvNo = entry.invoiceNumber !== undefined ? { invoice_number: entry.invoiceNumber } : {};
     const update = supabase.from('office_billings').update({ ...extendedFields, ...updateInvNo }).eq('id', existingId);
-    const guarded = options.expectedReceived === undefined ? update : update.eq('received_amount', options.expectedReceived);
-    let { data: changed, error } = await guarded.select('id');
+    let { data: changed, error } = await update.select('id');
     if (!error && (!changed || changed.length === 0)) {
-      return { error: options.expectedReceived === undefined ? NO_ROW_UPDATED : 'Someone else has just recorded a payment on this invoice. Refresh the page and check it first.' };
+      if (!options.restore) return { error: NO_ROW_UPDATED };
+      ({ error } = await supabase.from('office_billings').insert({ id: existingId, serial_no: entry.serialNo, ...extendedFields, ...updateInvNo }));
     }
     if (isColumnError(error)) {
       ({ error } = await supabase.from('office_billings').update({ ...extendedWithoutOutstanding, ...updateInvNo }).eq('id', existingId));
@@ -1535,6 +1547,146 @@ export const saveBillingToDb = async (
   }
   if (error?.code === '23505' && options.isNew) return numberTaken();
   return error ? { error: error.message } : { id: inserted?.id };
+};
+
+const FIGURES_CHANGED = 'someone else has just changed this invoice. Close this window and open it again to see the latest figures.';
+
+const invoiceRow = (b: OfficeBillingEntry) => ({
+  serial_no: b.serialNo || 0,
+  invoice_number: b.invoiceNumber || '',
+  date: b.date || null,
+  client_name: b.clientName,
+  nature_of_service: b.natureOfService || '',
+  filing_month: b.filingMonth || '',
+  professional_income: b.professionalIncome || 0,
+  oop_expenses: b.oopExpenses || 0,
+  rcm: b.rcm || 0,
+  tax_amount: b.taxAmount || 0,
+  billing_status: b.billingStatus || 'Billed',
+  period: b.period || '',
+  user_name: b.user || '',
+  client_id: b.clientId || null,
+  debtor_id: b.debtorId || null,
+  advance_received: b.advanceReceived || 0,
+  advance_booked: b.advanceBooked ?? null,
+  received_amount: b.receivedAmount || 0,
+  payment_mode: b.paymentMode || '',
+  bank_account: b.bankAccount || '',
+  payment_ref: b.paymentRef || '',
+  paid_date: b.paidDate || null,
+  line_items: b.lineItems || [],
+  previous_outstanding: b.previousOutstanding || 0,
+});
+
+/** The figures this person was looking at; the save stops if the database now holds others. */
+const invoiceSeen = (b: OfficeBillingEntry) => ({
+  income: b.professionalIncome || 0,
+  expenses: b.oopExpenses || 0,
+  advance: b.advanceReceived || 0,
+  received: b.receivedAmount || 0,
+  status: b.billingStatus || '',
+});
+
+const inPaise = (b: OfficeBillingEntry): OfficeBillingEntry => {
+  const r = (n?: number) => (n === undefined ? undefined : Math.round(n * 100) / 100);
+  return { ...b, professionalIncome: r(b.professionalIncome) || 0, oopExpenses: r(b.oopExpenses), advanceReceived: r(b.advanceReceived), receivedAmount: r(b.receivedAmount) };
+};
+
+export interface MoneyPlan {
+  /** The accounts as they should be, in the order they were given. */
+  accounts: DebtorRecord[];
+  /** `account` is the position of the account the invoice belongs to. */
+  invoices?: { after: OfficeBillingEntry; before?: OfficeBillingEntry; account?: number }[];
+  deletes?: OfficeBillingEntry[];
+}
+
+/**
+ * Saves balances and invoices in one step (database function `save_money`): all of it or none.
+ * `plan` works out the change on the newest copy of each account and is run again if somebody
+ * else saves at the same moment, so no one's entry is lost. A save whose answer got lost on a bad
+ * connection is repeated under the same id, which the database books only once.
+ */
+export const saveMoney = async (
+  accounts: DebtorRecord[],
+  plan: (fresh: DebtorRecord[]) => MoneyPlan
+): Promise<{ accounts: DebtorRecord[]; invoices: OfficeBillingEntry[]; error?: string; nextNumber?: string }> => {
+  const failed = (error: string, nextNumber?: string) => ({ accounts: [], invoices: [], error, nextNumber });
+
+  if (!isSupabaseConfigured()) {
+    const result = plan(accounts);
+    const invoices = (result.invoices || []).map((i) => inPaise(i.account === undefined ? i.after : { ...i.after, debtorId: result.accounts[i.account].id }));
+    const gone = new Set((result.deletes || []).map((b) => b.id));
+    const savedAccounts = new Map(result.accounts.map((a) => [a.id, a]));
+    const savedInvoices = new Map(invoices.map((b) => [b.id, b]));
+    const oldAccounts = readLocalList<DebtorRecord>(DEBTORS_LOCAL_KEY, SAMPLE_DEBTORS).filter((a) => !savedAccounts.has(a.id));
+    const oldInvoices = readLocalList<OfficeBillingEntry>(BILLINGS_LOCAL_KEY, SAMPLE_BILLINGS).filter((b) => !savedInvoices.has(b.id) && !gone.has(b.id));
+    writeLocalList(DEBTORS_LOCAL_KEY, [...oldAccounts, ...result.accounts].sort((a, b) => a.sNo - b.sNo));
+    writeLocalList(BILLINGS_LOCAL_KEY, [...invoices, ...oldInvoices]);
+    return { accounts: result.accounts, invoices };
+  }
+
+  const newIds = new Map<string, string>();
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const fresh: DebtorRecord[] = [];
+    const seen: (string | null)[] = [];
+    for (const account of accounts) {
+      const find = supabase.from('debtor_records').select('*');
+      const { data: row, error } = await (isUuid(account.id)
+        ? find.eq('id', account.id)
+        : find.ilike('client_name', escapeLikeExact(account.clientName.trim())).limit(1)
+      ).maybeSingle();
+      if (error) return failed(error.message);
+      if (!row && isUuid(account.id)) return failed(`The account of ${account.clientName} no longer exists. Refresh the page.`);
+      fresh.push(row ? mapDebtorRow(row, account.sNo) : account);
+      seen.push(row ? row.updated_at : null);
+    }
+
+    const result = plan(fresh);
+    const invoices = (result.invoices || []).map((i) => {
+      let id = i.after.id || '';
+      if (!i.before && !isUuid(id)) {
+        if (!newIds.has(id)) newIds.set(id, crypto.randomUUID());
+        id = newIds.get(id)!;
+      }
+      return { ...i, after: inPaise({ ...i.after, id }) };
+    });
+    const args = {
+      p_id: crypto.randomUUID(),
+      p_accounts: result.accounts.map((a, i) => {
+        const { id, updated_at: _at, ...row } = debtorPayload(a) as Record<string, unknown>;
+        return { id: id ?? null, seen: seen[i], row };
+      }),
+      p_invoices: invoices.map((i) => ({ id: i.after.id, account: i.account ?? null, seen: i.before ? invoiceSeen(i.before) : null, row: invoiceRow(i.after) })),
+      p_deletes: (result.deletes || []).map((b) => ({ id: b.id, seen: invoiceSeen(b) })),
+    };
+
+    let { data, error } = await supabase.rpc('save_money', args);
+    // No answer from the database (no error code): ask again with the same id.
+    for (let retry = 0; error && !error.code && retry < 3; retry++) {
+      await new Promise((r) => setTimeout(r, 700 * (retry + 1)));
+      ({ data, error } = await supabase.rpc('save_money', args));
+    }
+    if (!error && data) {
+      const savedAccounts = result.accounts.map((a, i) => ({ ...a, id: data.accounts[i] as string }));
+      return {
+        accounts: savedAccounts,
+        invoices: invoices.map((i) => (i.account === undefined ? i.after : { ...i.after, debtorId: savedAccounts[i.account].id })),
+      };
+    }
+    const message = error?.message || 'No answer from the database';
+    if (message.includes('ACCOUNT_CHANGED')) continue;
+    if (message.includes('INVOICE_CHANGED')) return failed(FIGURES_CHANGED);
+    if (message.includes('INVOICE_NUMBER_TAKEN')) {
+      const number = invoices.find((i) => !i.before)?.after.invoiceNumber || invoices[0]?.after.invoiceNumber || '';
+      const prefix = number.replace(/\d+$/, '');
+      const used = await fetchAllRows((from, to) =>
+        supabase.from('office_billings').select('invoice_number').like('invoice_number', `${escapeLikeExact(prefix)}%`).order('id').range(from, to)
+      );
+      return failed(INVOICE_NUMBER_TAKEN, nextInvoiceNumber(used.data.map((x: any) => x.invoice_number), prefix));
+    }
+    return failed(error?.code ? message : 'No connection to the database. Check the internet, refresh the page and see whether it was saved before trying again.');
+  }
+  return failed('Several people are saving on this account at once. Please try again.');
 };
 
 export const deleteBillingFromDb = async (idOrInvoiceNo: string): Promise<{ error?: string }> => {
@@ -1740,6 +1892,7 @@ export const updateTicketInDb = async (
       if (!isUuid(ticketId)) return { success: false, error: NOT_SAVED_YET };
       const dbUpdates: Record<string, any> = { updated_at: new Date().toISOString() };
       if (updates.status) dbUpdates.status = updates.status;
+      if (updates.status && updates.status !== 'Resolved') dbUpdates.resolved_at = null;
       if (updates.assignedStaffId) dbUpdates.assigned_staff_id = staffIdOrNull(updates.assignedStaffId);
       if (updates.assignedAt) dbUpdates.assigned_at = new Date().toISOString();
       if (updates.resolvedAt) dbUpdates.resolved_at = new Date().toISOString();
@@ -2029,16 +2182,47 @@ export const fetchMasterDataFromDb = async (): Promise<MasterDataRecord[]> => {
   }
 };
 
-export const saveMasterDataRecordToDb = async (record: MasterDataRecord): Promise<{ error?: string }> => {
+/** Writes one person's edit onto the newest copy of the row, so a colleague's edit of the same client is kept. */
+const saveMasterChange = async (record: MasterDataRecord, before: MasterDataRecord, newPeriod = false): Promise<{ error?: string; saved?: MasterDataRecord }> => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { data: row, error: readErr } = await supabase.from('master_data_records').select('*').eq('id', record.id).maybeSingle();
+    if (readErr) return { error: readErr.message };
+    if (!row) return { error: 'This client was removed from Master Data by someone else. Refresh the page.' };
+    const merged = mergeMasterChange(before, record, mapRowToMasterRecord(row), newPeriod);
+    const save = supabase
+      .from('master_data_records')
+      .update({ ...mapMasterRecordToRow(merged), updated_at: new Date().toISOString() })
+      .eq('id', record.id);
+    const { data: rows, error } = await (row.updated_at ? save.eq('updated_at', row.updated_at) : save).select('id');
+    if (error) return { error: error.message };
+    if (rows && rows.length > 0) return { saved: { ...merged, password: undefined } };
+  }
+  return { error: 'Someone else is editing this client. Refresh the page and try again.' };
+};
+
+/** Saves edits to clients already in Master Data, ten at a time. `newPeriod` only adds a month that is not there yet. */
+export const saveMasterDataChanges = async (records: MasterDataRecord[], before: MasterDataRecord[], newPeriod = false): Promise<{ error?: string }> => {
+  if (!isSupabaseConfigured()) return bulkSaveMasterDataToDb(records);
+  const old = new Map(before.map((x) => [x.id, x]));
+  const known = records.filter((x) => old.has(x.id));
+  const fresh = records.filter((x) => !old.has(x.id));
+  for (let i = 0; i < known.length; i += 10) {
+    const part = await Promise.all(known.slice(i, i + 10).map((x) => saveMasterChange(x, old.get(x.id)!, newPeriod)));
+    const failed = part.find((p) => p.error);
+    if (failed) return { error: failed.error };
+  }
+  return bulkSaveMasterDataToDb(fresh);
+};
+
+export const saveMasterDataRecordToDb = async (record: MasterDataRecord, before?: MasterDataRecord): Promise<{ error?: string; saved?: MasterDataRecord }> => {
   const local = readMasterLocal();
   const idx = local.findIndex((x) => x.id === record.id);
   const nextLocal = idx >= 0 ? local.map((x, i) => (i === idx ? record : x)) : [...local, record];
   writeMasterLocal(nextLocal);
 
   if (!isSupabaseConfigured()) return {};
-  const { error } = await supabase
-    .from('master_data_records')
-    .upsert(mapMasterRecordToRow(record), { onConflict: 'id' });
+  if (before) return saveMasterChange(record, before);
+  const { error } = await supabase.from('master_data_records').insert(mapMasterRecordToRow(record));
   return error ? { error: error.message } : {};
 };
 

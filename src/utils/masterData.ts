@@ -216,6 +216,35 @@ export const autoAdvanceMasterDataToIST = (
   return { updated: nextRecords, changed };
 };
 
+/**
+ * Puts the difference between `before` and `after` (one person's edit) onto `fresh`, the newest copy.
+ * With `newPeriod`, a month that is already on the newest copy is left as it is.
+ */
+export const mergeMasterChange = (
+  before: MasterDataRecord,
+  after: MasterDataRecord,
+  fresh: MasterDataRecord,
+  newPeriod = false
+): MasterDataRecord => {
+  const merged: MasterDataRecord = { ...fresh, periodValues: { ...fresh.periodValues } };
+  for (const key of Object.keys({ ...before, ...after }) as (keyof MasterDataRecord)[]) {
+    if (key === 'id' || key === 'periodValues' || key === 'updatedAt') continue;
+    if ((after[key] || '') !== (before[key] || '')) (merged as any)[key] = after[key];
+  }
+  for (const [period, values] of Object.entries(after.periodValues || {})) {
+    const old = before.periodValues?.[period];
+    const now = fresh.periodValues?.[period];
+    if (!now) merged.periodValues[period] = values;
+    else if (!(newPeriod && !old)) {
+      const base = (old || getValuesForPeriod(before, period)) as any;
+      const next = { ...now } as any;
+      for (const [k, v] of Object.entries(values)) if (v !== base[k]) next[k] = v;
+      merged.periodValues[period] = next;
+    }
+  }
+  return merged;
+};
+
 /** Normalize common spelling variants in Legal Constitution from office Excel sheets. */
 export const normalizeConstitution = (raw: string): string => {
   const v = (raw || '').trim();

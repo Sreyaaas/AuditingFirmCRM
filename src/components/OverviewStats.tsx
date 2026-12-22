@@ -323,7 +323,7 @@ export const OverviewStats: React.FC<OverviewStatsProps> = ({
 
       {/* KPI strip */}
       {shown.length > 0 && (
-        <MetricGrid className={cn('grid-cols-2', COLUMNS[shown.length] || 'lg:grid-cols-4')}>
+        <MetricGrid className={cn('grid-cols-2 max-lg:[&>:last-child:nth-child(odd)]:col-span-2', COLUMNS[shown.length] || 'lg:grid-cols-4')}>
           {shown.map((id) => (
             <Metric key={id} {...kpiProps[id]} />
           ))}

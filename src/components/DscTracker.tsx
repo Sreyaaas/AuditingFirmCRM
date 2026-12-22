@@ -61,6 +61,7 @@ const blank = (): DscRecord => ({
   clientName: '',
   holderName: '',
   holderPhone: '',
+  holderPan: '',
   tokenType: TOKENS[0],
   tokenSerial: '',
   tagColour: '',
@@ -93,7 +94,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
       .filter(
         (r) =>
           (colour === 'all' || r.tagColour === colour) &&
-          (!q || [r.clientName, r.holderName, r.holderPhone, r.tokenType, r.tokenSerial, r.tagColour, r.tagLabel, r.heldBy, r.issuedBy].some((v) => (v || '').toLowerCase().includes(q)))
+          (!q || [r.clientName, r.holderName, r.holderPhone, r.holderPan, r.tokenType, r.tokenSerial, r.tagColour, r.tagLabel, r.heldBy, r.issuedBy].some((v) => (v || '').toLowerCase().includes(q)))
       )
       .sort((a, b) => (a.validTill || '9999').localeCompare(b.validTill || '9999') || a.clientName.localeCompare(b.clientName));
   }, [records, colour, query]);
@@ -135,7 +136,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
 
       <TableCard
         toolbar={
-          <div className="px-3 pt-1 flex flex-col lg:flex-row lg:items-end justify-between gap-x-4 border-b border-line">
+          <div className="px-3 pt-1 flex flex-col lg:flex-row lg:items-end justify-between gap-x-4 gap-y-2 border-b border-line">
             <Tabs
               className="border-b-0"
               value={view}
@@ -168,6 +169,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
               <th className="w-24">Tag</th>
               <th className="min-w-[180px]">Client</th>
               <th>Holder</th>
+              <th>PAN</th>
               <th>USB</th>
               <th>Valid till</th>
               <th>Where it is</th>
@@ -177,7 +179,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={7} className="!h-auto">
+                <td colSpan={8} className="!h-auto">
                   <EmptyState
                     icon={Usb}
                     title={records.length === 0 ? 'No DSCs added yet' : 'No DSCs match'}
@@ -199,6 +201,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
                       <span className="text-fg">{r.holderName || <span className="text-fg-faint">—</span>}</span>
                       {r.holderPhone && <span className="ident ml-2 text-xs text-fg-subtle">{r.holderPhone}</span>}
                     </td>
+                    <td className="ident whitespace-nowrap">{r.holderPan || <span className="text-fg-faint">—</span>}</td>
                     <td className="whitespace-nowrap">
                       <span className="text-fg-muted">{r.tokenType || '—'}</span>
                       {r.tokenSerial && <span className="ident ml-2 text-xs text-fg-subtle">{r.tokenSerial}</span>}
@@ -484,6 +487,16 @@ const DscModal: React.FC<{
           </Field>
           <Field label="Holder phone">
             <Input value={r.holderPhone} onChange={(e) => set('holderPhone', e.target.value)} className="num" inputMode="tel" />
+          </Field>
+          <Field label="Holder PAN">
+            <Input
+              value={r.holderPan}
+              onChange={(e) => set('holderPan', e.target.value.toUpperCase())}
+              className="font-mono"
+              maxLength={10}
+              pattern="[A-Z]{5}[0-9]{4}[A-Z]"
+              title="10 characters: 5 letters, 4 numbers, 1 letter"
+            />
           </Field>
           <Field label="USB type">
             <Select value={r.tokenType} onChange={(e) => set('tokenType', e.target.value)}>

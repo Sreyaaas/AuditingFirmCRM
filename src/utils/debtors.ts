@@ -82,14 +82,15 @@ export const recalcDebtor = (record: DebtorRecord): DebtorRecord => {
   return { ...record, months, currentBalance: balance, status, agingBucket };
 };
 
-/** Ensures the record has an entry for `key`, carrying the previous closing forward. */
+/** Ensures the record has an entry for `key`, carrying the previous closing forward.
+ *  A month before the account began takes over its opening balance, so that is not lost. */
 export const ensureMonth = (record: DebtorRecord, key: string): DebtorRecord => {
   if (record.months.some((m) => m.month === key)) return record;
   const sorted = [...record.months].sort((a, b) => a.month.localeCompare(b.month));
   const prior = [...sorted].reverse().find((m) => m.month < key);
   return {
     ...record,
-    months: [...sorted, { month: key, opening: prior ? closingOf(prior) : 0, received: 0, billed: 0 }].sort((a, b) =>
+    months: [...sorted, { month: key, opening: prior ? closingOf(prior) : sorted[0]?.opening || 0, received: 0, billed: 0 }].sort((a, b) =>
       a.month.localeCompare(b.month)
     ),
   };
@@ -155,7 +156,8 @@ export const adjustPayment = (record: DebtorRecord, delta: number, key?: string)
 
 /**
  * Updates a debtor record so its closing/current balance equals `targetBalance`
- * while keeping multi-month history internally consistent under `recalcDebtor`.
+ * by correcting the first opening balance.
+ * Billed and received stay as recorded, so the months always agree with the invoices.
  */
 export const setDebtorBalance = (
   record: DebtorRecord,
@@ -169,34 +171,8 @@ export const setDebtorBalance = (
       months: [{ month: fallbackMonth, opening: targetBalance, received: 0, billed: 0 }],
     });
   }
-  if (sorted.length === 1) {
-    const m = sorted[0];
-    return recalcDebtor({
-      ...record,
-      months: [{ ...m, opening: targetBalance + m.received - m.billed }],
-    });
-  }
-  const latestIdx = sorted.length - 1;
-  const latest = sorted[latestIdx];
-  const currentClosing = closingOf(latest);
-  const delta = targetBalance - currentClosing;
-  if (delta === 0) return recalcDebtor({ ...record, months: sorted });
-
-  let nextLatest = { ...latest };
-  if (delta > 0) {
-    nextLatest.billed = latest.billed + delta;
-  } else {
-    const drop = -delta;
-    if (latest.billed >= drop) {
-      nextLatest.billed = latest.billed - drop;
-    } else {
-      const rem = drop - latest.billed;
-      nextLatest.billed = 0;
-      nextLatest.received = latest.received + rem;
-    }
-  }
-  const nextMonths = sorted.map((m, i) => (i === latestIdx ? nextLatest : m));
-  return recalcDebtor({ ...record, months: nextMonths });
+  const change = round2(targetBalance - closingOf(recalcDebtor({ ...record, months: sorted }).months[sorted.length - 1]));
+  return recalcDebtor({ ...record, months: sorted.map((m, i) => (i === 0 ? { ...m, opening: round2(m.opening + change) } : m)) });
 };
 
 export const normalizeEntityName = (value?: string): string =>
@@ -382,6 +358,13 @@ export const autoAdvanceDebtorsToIST = (
  */
 export const isDraftInvoice = (b: Pick<OfficeBillingEntry, 'billingStatus' | 'lineItems'>): boolean =>
   b.billingStatus === 'Pending' && Array.isArray(b.lineItems) && b.lineItems.length > 0;
+
+/** An imported workbook replaces the months it contains; months started here after its last one are kept. */
+export const keepLaterMonths = (imported: DebtorRecord, stored: DebtorRecord): DebtorRecord => {
+  const last = collectMonths([imported]).pop() || '';
+  const later = stored.months.filter((m) => m.month > last);
+  return later.length > 0 ? recalcDebtor({ ...imported, months: [...imported.months, ...later] }) : imported;
+};
 
 /**
  * Applies one person's change to the newest copy of an account, instead of overwriting it.

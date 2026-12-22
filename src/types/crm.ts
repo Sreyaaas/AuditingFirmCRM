@@ -193,6 +193,8 @@ export interface OfficeBillingEntry {
   taxAmount?: number;
   oopExpenses?: number;
   advanceReceived?: number;
+  /** The part of the advance this invoice added to the client's balance; the rest was already there as a credit. */
+  advanceBooked?: number;
   /** Earlier balance carried onto this invoice (shown on the invoice; already in the client's balance, so not billed again). */
   previousOutstanding?: number;
   /** Payments collected against this invoice (spot payment or later receipts). */
@@ -317,6 +319,7 @@ export interface DscRecord {
   clientName: string;
   holderName: string;
   holderPhone: string;
+  holderPan: string;
   tokenType: string;
   tokenSerial: string;
   tagColour: DscTagColour;

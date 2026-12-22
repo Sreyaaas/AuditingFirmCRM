@@ -271,7 +271,8 @@ export const restoreFullBackup = async (parsed: ParsedBackup): Promise<RestoreRe
   if (isSupabaseConfigured()) {
     const snap = await takeDbBackup('pre-restore');
     if (snap.backup) preRestoreBackup = snap.backup;
-    else if (snap.error) errors.push(`Safety snapshot skipped: ${snap.error}`);
+    // Without a copy of today's data a wrong file could not be undone.
+    else return { restored, errors: [`Nothing was restored, because today's data could not be backed up first (${snap.error || 'no answer'})`] };
   }
 
   if (parsed.source === 'db-snapshot' && isSupabaseConfigured()) {
@@ -334,8 +335,8 @@ export const restoreFullBackup = async (parsed: ParsedBackup): Promise<RestoreRe
   await saveAll('Clients', (raw.clients || []) as Client[], (c) => saveClientToDb(c, { restore: true }));
   await saveAll('Tasks', (raw.monthlyTasks || []) as MonthlyTask[], (t) => saveTaskToDb(t));
   await saveAll('ITR returns', (raw.itrFilings || []) as ITRFiling[], (i) => saveItrFilingToDb(i));
-  await saveAll('Debtors', (raw.debtors || []) as DebtorRecord[], (d) => saveDebtorToDb(d));
-  await saveAll('Invoices', (raw.billings || []) as OfficeBillingEntry[], (b) => saveBillingToDb(b));
+  await saveAll('Debtors', (raw.debtors || []) as DebtorRecord[], (d) => saveDebtorToDb(d, undefined, { restore: true }));
+  await saveAll('Invoices', (raw.billings || []) as OfficeBillingEntry[], (b) => saveBillingToDb(b, { restore: true }));
   await saveAll('Calls', (raw.calls || []) as StaffTicket[], (tk) => saveTicketToDb(tk));
 
   const md = (Array.isArray(raw.masterData) ? raw.masterData : []) as MasterDataRecord[];

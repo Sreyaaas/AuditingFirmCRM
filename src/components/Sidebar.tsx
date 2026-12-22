@@ -234,7 +234,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         >
           <Icon className={cn('w-4 h-4 shrink-0', !active && `tx-${hue}`)} strokeWidth={active ? 2 : 1.75} />
-          <span className="flex-1 truncate text-left">{item.label}</span>
+          <span className="flex-1 truncate text-left" title={item.label}>{item.label}</span>
           {item.alert ? (
             <span className="num text-2xs font-semibold text-danger shrink-0">{item.alert}</span>
           ) : item.count !== undefined && item.count !== null ? (
@@ -244,7 +244,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {hasFlyout && (
           <div
             className={cn(
-              'h-6 w-6 rounded flex items-center justify-center transition-colors shrink-0 ml-1 cursor-pointer',
+              'h-6 w-5 rounded flex items-center justify-center transition-colors shrink-0 ml-0.5 cursor-pointer',
               isHovered ? 'text-fg bg-hover' : 'text-fg-subtle hover:text-fg hover:bg-subtle'
             )}
             onMouseEnter={(e) => handleItemMouseEnter(item.id, e)}
@@ -270,7 +270,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   );
 
   const content = (
-    <div className="w-60 h-full bg-canvas border-r border-line flex flex-col select-none">
+    <div className="w-64 h-full bg-canvas border-r border-line flex flex-col select-none">
       {/* Brand — h-16 to align with the header hairline */}
       <div className="h-16 px-4 border-b border-line flex items-center justify-between shrink-0">
         <button

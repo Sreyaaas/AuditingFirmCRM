@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { dispatchAppToast } from '../utils/whatsapp';
 import { Download, MessageSquare, Plus, Upload, FileSpreadsheet, AlertTriangle, UserPlus, CalendarPlus, ReceiptText, ArrowUpDown, ArrowUp, ArrowDown, RefreshCw } from 'lucide-react';
 import { DebtorRecord, GSTComplianceItem, OfficeBillingEntry, StaffMember, Client, EntityType, DebtorMonth } from '../types/crm';
 import { AppPreferences, FirmProfileSettings } from '../services/firmConfigService';
@@ -203,6 +204,9 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
   const [paymentMode, setPaymentMode] = useState('Bank transfer');
   const [destinationBank, setDestinationBank] = useState<'Office BOB' | 'Office IDFC' | 'Shameer HDFC'>('Office BOB');
   const [paymentRef, setPaymentRef] = useState('');
+  // Blocks a second click while a payment or bill is being saved.
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
   const [billingFor, setBillingFor] = useState<DebtorRecord | null>(null);
   const [billingService, setBillingService] = useState('GST filing');
   const [invoiceFor, setInvoiceFor] = useState<DebtorRecord | null>(null);
@@ -417,14 +421,17 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
     e.preventDefault();
     const target = paymentFor || debtors.find((d) => d.id === quickPayId);
     const amount = parseFloat(amountInput);
-    if (!target || !(amount > 0)) return;
-    await onRecordPayment(
-      target.id,
-      amount,
-      paymentMode,
-      paymentRef.trim() || undefined,
-      paymentMode !== 'Cash' ? destinationBank : undefined
-    );
+    if (!target || !(amount > 0) || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await onRecordPayment(target.id, amount, paymentMode, paymentRef.trim() || undefined, paymentMode !== 'Cash' ? destinationBank : undefined);
+    } catch {
+      return; // the message is already shown; the window stays open with what was typed
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
     setPaymentFor(null);
     setIsQuickPayOpen(false);
     setAmountInput('');
@@ -434,8 +441,18 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
   const submitBilling = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = parseFloat(amountInput);
-    if (!billingFor || !(amount > 0) || !onAddBilling) return;
-    await onAddBilling(billingFor.id, amount, billingService.trim() || 'Professional fees');
+    if (!billingFor || !(amount > 0) || !onAddBilling || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await onAddBilling(billingFor.id, amount, billingService.trim() || 'Professional fees');
+    } catch (err: any) {
+      dispatchAppToast(err?.message || 'The bill was not saved', true);
+      return;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
     setBillingFor(null);
     setAmountInput('');
   };
@@ -1128,7 +1145,7 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
             >
               Cancel
             </Button>
-            <Button variant="primary" type="submit" form="debtor-payment-form">
+            <Button variant="primary" type="submit" form="debtor-payment-form" disabled={saving}>
               Save Payment
             </Button>
           </>
@@ -1198,7 +1215,7 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
             <Button variant="ghost" onClick={() => setBillingFor(null)}>
               Cancel
             </Button>
-            <Button variant="primary" type="submit" form="debtor-billing-form">
+            <Button variant="primary" type="submit" form="debtor-billing-form" disabled={saving}>
               Create Invoice
             </Button>
           </>
@@ -1285,7 +1302,7 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
               <Metric label="Outstanding" value={signedINR(importPreview.records.reduce((a, r) => a + r.currentBalance, 0))} className="py-3" />
             </MetricGrid>
             <p className="text-sm text-fg-muted">
-              Accounts are matched by client name, so existing accounts are updated and new ones added. Re-importing the same file does not create duplicates.
+              Accounts are matched by client name, so existing accounts are updated and new ones added. The months in the file replace the same months here; later months are kept. A backup is made first.
             </p>
             {importPreview.warnings.length > 0 && (
               <div>

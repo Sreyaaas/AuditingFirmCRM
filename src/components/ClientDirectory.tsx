@@ -193,7 +193,7 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
                           {client.tradeName}
                         </button>
                         <div className="flex items-center gap-1.5 text-xs text-fg-subtle mt-0.5 min-w-0">
-                          <span className="ident text-2xs">{client.clientCode}</span>
+                          <span className="ident text-2xs whitespace-nowrap shrink-0">{client.clientCode}</span>
                           <span className="text-fg-faint">·</span>
                           <span className="truncate">{client.name}</span>
                         </div>

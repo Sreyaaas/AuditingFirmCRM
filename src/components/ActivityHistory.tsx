@@ -326,7 +326,7 @@ export const ActivityHistory: React.FC<ActivityHistoryProps> = ({ logs, onPruneO
               <th>Member</th>
               <th>Category</th>
               <th>Event</th>
-              <th className="min-w-[260px]">Details</th>
+              <th className="min-w-[220px]">Details</th>
               <th>Client</th>
             </tr>
           </thead>
@@ -359,7 +359,7 @@ export const ActivityHistory: React.FC<ActivityHistoryProps> = ({ logs, onPruneO
                       <td>
                         <Badge tone={categoryTone[log.category] || 'neutral'}>{log.category}</Badge>
                       </td>
-                      <td className="font-medium text-fg whitespace-nowrap">{log.action}</td>
+                      <td className="font-medium text-fg py-2 min-w-[200px]">{log.action}</td>
                       <td className="text-fg-muted py-2">{log.details}</td>
                       <td className="text-fg whitespace-nowrap">
                         {log.clientName || <span className="text-fg-faint">—</span>}

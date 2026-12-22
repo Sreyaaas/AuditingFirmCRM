@@ -3,7 +3,7 @@
 Audience: developers and AI coding agents (Claude, Gemini, …) continuing work on this repository.
 Read this together with `AGENTS.md` (design and domain rules) before changing anything.
 
-Last updated: 23 December 2026.
+Last updated: 24 December 2026.
 
 ---
 
@@ -284,6 +284,26 @@ Dropdown lists remain in `practice_configs`.
 * **Adding at the same time**: a new client or call whose number was just used by someone else takes the next free one. Before, a new client could replace the other person's.
 * **Restore from a downloaded JSON** puts tasks, returns and calls back under their own ids instead of adding second copies.
 * Tests: `npm test` (logic), `npm run test:selenium` and `npm run test:roles` (sample server on port 3001). In sample mode `?as=staff`, `?as=staff-view` and `?as=staff-fees` open the CRM as staff.
+
+## 6k. Safe payments, shared editing, folder saving (24 Dec 2026)
+
+**Database: run migration 020 before deploying this version.** Without it payments, invoices and DSC records cannot be saved. Then run `supabase/test_020_save_money.sql`, which checks the new function and undoes itself. Steps: `docs/database-update-2026-12-24.md`.
+
+* **Payments and invoices** are saved with `saveMoney` (`services/dbSyncService.ts`), which calls the database function `save_money`: the balance and the invoices are saved together or not at all. The rules for what an invoice, payment, edit or deletion does to a balance are in `utils/money.ts`. Do not write `debtor_records` or `office_billings` separately for a payment.
+  * Every save has its own id (`money_saves`), so one repeated after a lost connection is booked once.
+  * If somebody else changed the account in the meantime, the newest copy is read and the change is worked out again. If the invoice itself changed, the save stops with a message.
+  * `office_billings.advance_booked` is the part of an advance that the invoice itself added to the balance (empty = all of it), so deleting or editing the invoice takes back the right amount.
+  * A dialog stays open when its save fails, and messages appear only after the save has worked.
+* **Editing the same record at the same time**: tasks, returns, clients and Master Data send only the fields that were changed, so one person no longer undoes another's work.
+* **Filing dates** stay as first recorded when a filed return is edited or restored.
+* **Debtors**: correcting a balance changes the first opening balance, not the amounts billed or received. Entering something in a month before the account began keeps the opening balance.
+* **Debtors Excel import** keeps months after the last one in the file, saves a copy of the data first, and refuses a file with no accounts in it.
+* **JSON restore** stops if the safety copy cannot be made first.
+* **Bulk draft invoices** skip work that already has one.
+* **Invoices** can be saved as PDF into a folder chosen on that computer (`utils/invoiceFolder.ts`; Chrome and Edge only).
+* **DSC Tracker** has the holder's PAN.
+* **Look**: wider sidebar so names are not cut off, Team and Audit Trail fit the screen, no empty block among the figures on phones.
+* Tests: `tests/unit/money.test.ts` covers the money rules, including random sequences of office work.
 
 ## 7. Known gaps / next steps
 * Bulk delete, and undo for deletes (use Archive when in doubt).

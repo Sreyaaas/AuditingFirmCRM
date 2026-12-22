@@ -326,7 +326,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
       />
 
       {tab !== 'unbilled' && (
-        <MetricGrid className="grid-cols-2 lg:grid-cols-5">
+        <MetricGrid className="grid-cols-2 lg:grid-cols-5 max-lg:[&>:last-child:nth-child(odd)]:col-span-2">
           <Metric
             label="Total billed"
             value={formatINR(totals.billed)}

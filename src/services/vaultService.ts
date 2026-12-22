@@ -156,6 +156,7 @@ const mapDsc = (r: any): DscRecord => ({
   clientName: r.client_name,
   holderName: r.holder_name || '',
   holderPhone: r.holder_phone || '',
+  holderPan: r.holder_pan || '',
   tokenType: r.token_type || '',
   tokenSerial: r.token_serial || '',
   tagColour: r.tag_colour || '',
@@ -176,6 +177,7 @@ const dscRow = (d: DscRecord) => ({
   client_name: d.clientName.trim(),
   holder_name: d.holderName.trim(),
   holder_phone: d.holderPhone.trim(),
+  holder_pan: (d.holderPan || '').trim().toUpperCase(),
   token_type: d.tokenType,
   token_serial: d.tokenSerial.trim(),
   tag_colour: d.tagColour,
@@ -214,10 +216,15 @@ export const saveDscRecord = async (record: DscRecord): Promise<{ record?: DscRe
     localStorage.setItem(DSC_LOCAL_KEY, JSON.stringify([...readDscLocal().filter((d) => d.id !== saved.id), saved]));
     return { record: saved };
   }
-  const query = record.id
-    ? supabase.from('dsc_records').update(dscRow(record)).eq('id', record.id)
-    : supabase.from('dsc_records').insert(dscRow(record));
-  const { data, error } = await query.select('*').maybeSingle();
+  const save = (row: Partial<ReturnType<typeof dscRow>>) =>
+    (record.id ? supabase.from('dsc_records').update(row).eq('id', record.id) : supabase.from('dsc_records').insert(row)).select('*').maybeSingle();
+  const row = dscRow(record);
+  let { data, error } = await save(row);
+  // Before migration 020 there is no PAN column: everything else can still be saved.
+  if (error?.code === 'PGRST204' && !row.holder_pan) {
+    const { holder_pan: _pan, ...rest } = row;
+    ({ data, error } = await save(rest));
+  }
   if (error) return { error: error.message };
   return data ? { record: mapDsc(data) } : { error: 'Nothing was saved. The entry may have been deleted; refresh the page.' };
 };

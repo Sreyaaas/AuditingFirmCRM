@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, Field, Input, Modal, Select, formatINR } from './ui';
 import { DebtorRecord, OfficeBillingEntry } from '../types/crm';
 import { invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf } from '../utils/debtors';
@@ -37,6 +37,7 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
   const [bankAccount, setBankAccount] = useState<'Office BOB' | 'Office IDFC' | 'Shameer HDFC'>('Office BOB');
   const [reference, setReference] = useState('');
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -63,7 +64,8 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = parseFloat(amountInput);
-    if (!(amount > 0)) return;
+    if (!(amount > 0) || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const bank = paymentMode !== 'Cash' ? bankAccount : undefined;
@@ -77,6 +79,7 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
     } catch (err: any) {
       console.error('Payment save error:', err);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

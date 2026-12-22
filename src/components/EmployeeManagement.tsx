@@ -185,7 +185,7 @@ export const EmployeeManagement: React.FC<EmployeeManagementProps> = ({
           </Toolbar>
         }
       >
-        <table className="data-table">
+        <table className="data-table [&_td]:px-2 [&_th]:px-2">
           <thead>
             <tr>
               <th className="min-w-[240px]">Member</th>
@@ -225,7 +225,7 @@ export const EmployeeManagement: React.FC<EmployeeManagementProps> = ({
                           {emp.name}
                           {isSelf && <span className="ml-1.5 text-xs font-normal text-fg-subtle">You</span>}
                         </button>
-                        <div className="text-xs text-fg-subtle truncate">
+                        <div className="text-xs text-fg-subtle truncate max-w-[230px]" title={`${emp.designation} · ${emp.email}`}>
                           {emp.designation} · {emp.email}
                         </div>
                       </div>

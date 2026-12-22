@@ -11,20 +11,20 @@ import {
   Copy,
   ChevronDown,
   ExternalLink,
-  Cloud,
-  CloudUpload,
+  FolderDown,
   Check,
   Users,
   UserPlus,
 } from 'lucide-react';
 // @ts-ignore
 import html2pdf from 'html2pdf.js';
+import { allowInvoiceFolder, chooseInvoiceFolder, folderSavingSupported, forgetInvoiceFolder, getInvoiceFolder, writeToFolder } from '../utils/invoiceFolder';
 import { Client, DebtorRecord, OfficeBillingEntry, StaffMember } from '../types/crm';
 import { NewClientModal } from './NewClientModal';
-import { AppPreferences, DEFAULT_INVOICE_EXPENSE_TEMPLATES, DEFAULT_INVOICE_SERVICE_TEMPLATES, FirmProfileSettings, FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
+import { AppPreferences, DEFAULT_INVOICE_EXPENSE_TEMPLATES, DEFAULT_INVOICE_SERVICE_TEMPLATES, FirmProfileSettings } from '../services/firmConfigService';
 import { numberToWordsINR } from '../utils/numberToWords';
 import { sendToIndividual, sendToGroup, cleanWhatsAppPhone, dispatchAppToast, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
-import { Badge, Button, IconButton, Input, Modal, Segmented, Select, formatINR, cn } from './ui';
+import { Button, IconButton, Input, Modal, Segmented, Select, formatINR, cn } from './ui';
 import { SelectRecipientModal } from './SelectRecipientModal';
 import { findDebtorForBilling, findDebtorForClient, invoicePaidOf } from '../utils/debtors';
 import { localIsoDate } from '../utils/date';
@@ -122,6 +122,8 @@ export interface InvoiceGeneratorModalProps {
     amount: number;
     oopExpenses: number;
     advanceReceived?: number;
+    original?: OfficeBillingEntry;
+    balanceCorrection?: number;
     previousOutstandingOverride?: number;
     description: string;
     lineItems?: InvoiceLineItem[];
@@ -182,8 +184,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   const [phone, setPhone] = useState<string>('');
   const [gstin, setGstin] = useState<string>('');
   const [city, setCity] = useState<string>('');
-  const [saveToOneDrive, setSaveToOneDrive] = useState<boolean>(false);
-  const [oneDriveUploaded, setOneDriveUploaded] = useState<boolean>(false);
+  // Folder on this computer for invoice PDFs. While one is set, saving an invoice also files its PDF.
+  const [folder, setFolder] = useState<FileSystemDirectoryHandle | null>(null);
+  const [folderOnSave, setFolderOnSave] = useState<boolean>(true);
 
   const defaultInvoiceNo = useMemo(() => {
     if (prefillBilling?.invoiceNumber) return prefillBilling.invoiceNumber;
@@ -204,6 +207,12 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
   // Outstanding, Advance & Spot Payment
   const [debtorBalance, setDebtorBalance] = useState<number>(0);
+  const [loadedBalance, setLoadedBalance] = useState<number>(0);
+  /** Shows a balance from the client's account; typing another one corrects the account by the difference. */
+  const loadBalance = (balance: number) => {
+    setLoadedBalance(balance);
+    setDebtorBalance(balance);
+  };
   const [includeOutstanding, setIncludeOutstanding] = useState<boolean>(false);
   const [advanceReceived, setAdvanceReceived] = useState<number>(0);
   const [settlementMode, setSettlementMode] = useState<'credit' | 'full' | 'partial'>('credit');
@@ -227,7 +236,8 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
     setInvoiceNumber(defaultInvoiceNo);
     setDateOfIssue(prefillBilling?.date || todayStr);
-    setOneDriveUploaded(!!prefillBilling?.oneDriveSynced);
+    setFolderOnSave(true);
+    void getInvoiceFolder().then(setFolder);
 
     if (prefillBilling) {
       setClientName(prefillBilling.clientName);
@@ -377,10 +387,10 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       // Reopening a saved invoice: show the outstanding it was issued with.
       const carried = Math.max(0, Number(prefillBilling.previousOutstanding) || 0);
       if (carried > 0) {
-        setDebtorBalance(carried);
+        loadBalance(carried);
         setIncludeOutstanding(true);
       } else {
-        setDebtorBalance(matchedDebtor?.currentBalance || 0);
+        loadBalance(matchedDebtor?.currentBalance || 0);
         setIncludeOutstanding(false);
       }
 
@@ -478,10 +488,10 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
           findDebtorForClient(debtors, initialClient);
 
       if (matchedDebtor && matchedDebtor.currentBalance > 0) {
-        setDebtorBalance(matchedDebtor.currentBalance);
+        loadBalance(matchedDebtor.currentBalance);
         setIncludeOutstanding(true);
       } else {
-        setDebtorBalance(matchedDebtor?.currentBalance || 0);
+        loadBalance(matchedDebtor?.currentBalance || 0);
         setIncludeOutstanding(false);
       }
     } else {
@@ -490,7 +500,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       setPhone('');
       setGstin('');
       setCity('');
-      setDebtorBalance(0);
+      loadBalance(0);
       setIncludeOutstanding(false);
       setServices([
         { id: `srv-${Date.now()}`, description: 'Professional fees for Accounting & Tax Services', amount: 5000, sacCode: '998231', itemType: 'service' },
@@ -512,7 +522,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   const handleToggleOutstanding = (checked: boolean) => {
     if (checked) {
       const live = lookupDebtorBalance(selectedClientId, clientName);
-      if (live > 0) setDebtorBalance(live);
+      if (live > 0) loadBalance(live);
     }
     setIncludeOutstanding(checked);
   };
@@ -521,7 +531,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   const handleClientSelect = (clientId: string) => {
     setSelectedClientId(clientId);
     if (!clientId) {
-      setDebtorBalance(0);
+      loadBalance(0);
       setIncludeOutstanding(false);
       return;
     }
@@ -553,7 +563,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
       const matchedDeb = findDebtorForClient(debtors, matchedClient);
       const balance = matchedDeb ? Math.max(0, Number(matchedDeb.currentBalance) || 0) : 0;
-      setDebtorBalance(balance);
+      loadBalance(balance);
       setIncludeOutstanding(balance > 0);
     }
   };
@@ -679,32 +689,77 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
     }
   }, [dateOfIssue]);
 
-  // Client OneDrive folder path
   const matchedClient = useMemo(
     () => clients.find((c) => (selectedClientId && c.id === selectedClientId) || c.tradeName.toLowerCase() === clientName.toLowerCase() || c.name.toLowerCase() === clientName.toLowerCase()),
     [clients, clientName, selectedClientId]
   );
-  const clientOneDriveFolder =
-    matchedClient?.oneDriveFolderUrl ||
-    firmProfile?.oneDriveRootUrl ||
-    FIRM_ONEDRIVE_ROOT_URL;
-
   const phoneOptions = useMemo(() => {
     return getClientPhoneOptions(matchedClient, phone);
   }, [matchedClient, phone]);
 
   const [recipientPickerAction, setRecipientPickerAction] = useState<'pdf' | 'text' | null>(null);
 
-  // Actions: Download PDF & Open Client OneDrive Folder
-  const handleStoreToOneDriveDirectly = () => {
+  const pickFolder = async (): Promise<FileSystemDirectoryHandle | null> => {
+    try {
+      const chosen = await chooseInvoiceFolder();
+      if (chosen) setFolder(chosen);
+      return chosen;
+    } catch (e: any) {
+      dispatchAppToast(`This folder cannot be used: ${e?.message || 'choose another one'}`, true);
+      return null;
+    }
+  };
+
+  const removeFolder = async () => {
+    try {
+      await forgetInvoiceFolder();
+    } finally {
+      setFolder(null);
+    }
+  };
+
+  const makeInvoicePdf = async (): Promise<Blob | null> => {
+    const element = document.getElementById('printable-invoice');
+    const generator = typeof html2pdf === 'function' ? html2pdf : (html2pdf as any)?.default;
+    if (!element || !generator) return null;
+    try {
+      return await generator().set(getInvoicePdfOptions(invoicePdfName())).from(element).output('blob');
+    } catch {
+      return null;
+    }
+  };
+
+  /** Puts the PDF in the folder. If that is not possible it is downloaded, so it is never lost. */
+  const filePdf = async (target: FileSystemDirectoryHandle, blob: Blob | null): Promise<boolean> => {
+    try {
+      if (!blob) throw new Error('No PDF');
+      await writeToFolder(target, invoicePdfName(), blob);
+      return true;
+    } catch (e: any) {
+      console.warn('Invoice folder:', e?.name);
+      await handleDownloadPdf();
+      return false;
+    }
+  };
+
+  const handleSaveToFolder = async () => {
     if (!clientName.trim()) {
       dispatchAppToast('Please enter a client name first', true);
       return;
     }
-    handleDownloadPdf();
-    window.open(clientOneDriveFolder, '_blank', 'noopener,noreferrer');
-    setOneDriveUploaded(true);
-    dispatchAppToast(`PDF downloaded — drop it into the opened OneDrive folder for ${clientName}`);
+    const target = folder || (await pickFolder());
+    if (!target) return;
+    if (!(await allowInvoiceFolder(target))) {
+      dispatchAppToast(`The browser was not allowed to save in "${target.name}". Allow it, or choose the folder again.`, true);
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const done = await filePdf(target, await makeInvoicePdf());
+      dispatchAppToast(done ? `PDF saved in ${target.name}` : `"${target.name}" could not be opened, so the PDF was downloaded instead`, !done);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // Actions: Print / PDF
@@ -840,17 +895,20 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
     pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
   });
 
+  /** e.g. "Invoice_A65-26_Mavex_Mentr_31Oct2026.pdf" */
+  const invoicePdfName = () => {
+    const cleanInv = invoiceNumber.replace(/[^a-zA-Z0-9-]/g, '_');
+    const cleanClient = (clientName || 'Client').replace(/[^a-zA-Z0-9]/g, '_');
+    const cleanDate = (formattedDate || 'Date').replace(/\s+/g, '');
+    return `Invoice_${cleanInv}_${cleanClient}_${cleanDate}.pdf`;
+  };
+
   // Actions: Direct High-Resolution PDF Download
   const handleDownloadPdf = async () => {
     const element = document.getElementById('printable-invoice');
     if (!element) return;
 
-    // Format smart filename: e.g. "Invoice_A65-26_Mavex_Mentr_31Oct2026.pdf"
-    const cleanInv = invoiceNumber.replace(/[^a-zA-Z0-9-]/g, '_');
-    const cleanClient = (clientName || 'Client').replace(/[^a-zA-Z0-9]/g, '_');
-    const cleanDate = (formattedDate || 'Date').replace(/\s+/g, '');
-    const filename = `Invoice_${cleanInv}_${cleanClient}_${cleanDate}.pdf`;
-
+    const filename = invoicePdfName();
     const opt = getInvoicePdfOptions(filename);
 
     const pdfGenerator = typeof html2pdf === 'function' ? html2pdf : (html2pdf as any)?.default;
@@ -1016,7 +1074,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   };
 
   // Actions: Save & Record
+  const savingRef = useRef(false);
   const handleSaveAndRecord = async () => {
+    if (savingRef.current) return;
     if (!clientName.trim()) {
       dispatchAppToast('Please enter or select a client name', true);
       return;
@@ -1031,17 +1091,19 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       return;
     }
 
+    savingRef.current = true;
     try {
       setIsSaving(true);
+      // Asked now, straight after the click, because the browser will not ask later.
+      const target = folder && folderOnSave && (await allowInvoiceFolder(folder)) ? folder : null;
+      // Made before saving, so the PDF shows the balance as it was on the invoice.
+      const pdf = target ? await makeInvoicePdf() : null;
       const matchedDebtor = findDebtorForBilling(debtors, clients, {
         clientId: selectedClientId || matchedClient?.id,
         clientName: clientName.trim(),
       });
       const primaryServiceDesc =
         services.map((s) => s.description).filter(Boolean).join(', ') || 'Professional fees';
-
-      const cleanInv = invoiceNumber.replace(/[^a-zA-Z0-9-]/g, '_');
-      const docUrl = `${clientOneDriveFolder}/Invoices/INV-${cleanInv}.pdf`;
 
       const combinedLineItems: InvoiceLineItem[] = [
         ...services.map((s) => ({ ...s, itemType: 'service' as const })),
@@ -1050,6 +1112,11 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
       await onRecordBilling({
         id: prefillBilling?.id,
+        original: prefillBilling?.id ? prefillBilling : undefined,
+        balanceCorrection:
+          includeOutstanding && !prefillBilling?.id
+            ? Math.round((Math.max(0, Number(debtorBalance) || 0) - Math.max(0, loadedBalance)) * 100) / 100
+            : 0,
         debtorId: matchedDebtor?.id,
         clientId: selectedClientId || matchedClient?.id || undefined,
         clientName: clientName.trim(),
@@ -1061,8 +1128,6 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         lineItems: combinedLineItems,
         invoiceNumber,
         date: dateOfIssue,
-        oneDriveSynced: saveToOneDrive || oneDriveUploaded,
-        oneDriveUrl: saveToOneDrive || oneDriveUploaded ? docUrl : undefined,
         spotPayment:
           settlementMode !== 'credit' && spotPaidAmount > 0
             ? {
@@ -1086,10 +1151,14 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         }
       } catch {}
 
-      if (saveToOneDrive) {
-        await handleDownloadPdf();
-        window.open(clientOneDriveFolder, '_blank', 'noopener,noreferrer');
-        dispatchAppToast(`Invoice ${invoiceNumber} saved — PDF downloaded & OneDrive folder opened`);
+      if (target) {
+        const done = await filePdf(target, pdf);
+        dispatchAppToast(
+          done ? `Invoice ${invoiceNumber} saved, PDF in ${target.name}` : `Invoice ${invoiceNumber} saved. "${target.name}" could not be opened, so the PDF was downloaded instead`,
+          !done
+        );
+      } else if (folder && folderOnSave) {
+        dispatchAppToast(`Invoice ${invoiceNumber} saved, but the browser was not allowed to save the PDF in "${folder.name}"`, true);
       } else {
         dispatchAppToast(`Invoice ${invoiceNumber} saved`);
       }
@@ -1099,6 +1168,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       if (err?.nextNumber) setInvoiceNumber(err.nextNumber);
       dispatchAppToast(err?.message || 'Failed to save invoice', true);
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -1116,11 +1186,6 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
           <span className="text-xs font-normal text-fg-subtle ident font-mono ml-1.5 px-2 py-0.5 rounded bg-subtle border border-line">
             {invoiceNumber}
           </span>
-          {(saveToOneDrive || oneDriveUploaded) && (
-            <Badge tone="success" className="text-2xs font-normal ml-1">
-              <Cloud className="w-2.5 h-2.5 mr-1 inline" /> OneDrive Ready
-            </Badge>
-          )}
         </div>
       }
       description="Create tax invoices with high-resolution A4 PDF export and WhatsApp sharing."
@@ -1135,15 +1200,11 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
           </Button>
 
           <div className="flex items-center gap-2 flex-wrap justify-end">
-            <Button
-              variant="secondary"
-              icon={CloudUpload}
-              onClick={handleStoreToOneDriveDirectly}
-              disabled={isSaving}
-              title="Download PDF and open client OneDrive folder in a new tab"
-            >
-              {oneDriveUploaded ? 'OneDrive Opened' : 'Download & Open OneDrive'}
-            </Button>
+            {folderSavingSupported() && (
+              <Button variant="secondary" icon={FolderDown} onClick={handleSaveToFolder} disabled={isSaving} title={folder ? `Save the PDF in ${folder.name}` : 'Choose a folder and save the PDF there'}>
+                Save to Folder
+              </Button>
+            )}
 
             <div className="flex items-center gap-1.5 flex-wrap">
               <Button
@@ -1205,7 +1266,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
     >
       <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[700px] divide-y lg:divide-y-0 lg:divide-x divide-line">
         {/* =========================================================================
-            LEFT COLUMN: INVOICE INPUTS, LINE ITEMS & ONEDRIVE (Hidden in Print)
+            LEFT COLUMN: INVOICE INPUTS, LINE ITEMS & PDF FOLDER (Hidden in Print)
             ========================================================================= */}
         <div className="lg:col-span-5 p-5 space-y-4 bg-canvas/40 overflow-y-auto max-h-[82vh] invoice-editor-column print:hidden">
           {/* Client & Metadata */}
@@ -1262,7 +1323,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                   if (selectedClientId || prefillBilling) return;
                   const balance = lookupDebtorBalance(undefined, clientName);
                   if (balance > 0) {
-                    setDebtorBalance(balance);
+                    loadBalance(balance);
                     setIncludeOutstanding(true);
                   }
                 }}
@@ -1481,10 +1542,10 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
             )}
           </div>
 
-          {/* Balances, Advance & OneDrive Cloud Backup */}
+          {/* Balances, advance and PDF folder */}
           <div className="p-4 rounded-lg bg-surface border border-line space-y-3.5 shadow-2xs">
             <span className="text-xs font-semibold uppercase tracking-wider text-fg-subtle block">
-              Balances, Advance & Cloud Backup
+              Balances and advance
             </span>
 
             {/* Outstanding Balance Checkbox */}
@@ -1612,24 +1673,39 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
               )}
             </div>
 
-            {/* OneDrive Auto-Sync Checkbox */}
-            <div className="p-2.5 rounded-md border border-accent/20 bg-accent/5 space-y-1">
-              <label className="flex items-center gap-2 text-xs font-medium text-fg cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={saveToOneDrive}
-                  onChange={(e) => setSaveToOneDrive(e.target.checked)}
-                  className="rounded text-accent focus:ring-accent w-4 h-4"
-                />
-                <span className="flex items-center gap-1">
-                  <Cloud className="w-3.5 h-3.5 text-accent" />
-                  <span>Download PDF &amp; open OneDrive folder on save</span>
-                </span>
-              </label>
-              <p className="text-xs text-fg-subtle pl-6 break-all min-w-0">
-                Folder: <span className="font-mono text-fg break-all">{clientOneDriveFolder}/Invoices/</span>
-              </p>
-            </div>
+            {/* Folder for invoice PDFs */}
+            {folderSavingSupported() && (
+              <div className="p-2.5 rounded-md border border-line bg-subtle space-y-1.5">
+                {folder ? (
+                  <>
+                    <label className="flex items-center gap-2 text-xs font-medium text-fg cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={folderOnSave}
+                        onChange={(e) => setFolderOnSave(e.target.checked)}
+                        className="rounded text-accent focus:ring-accent w-4 h-4"
+                      />
+                      <span className="min-w-0 break-words">Save the PDF in "{folder.name}" with the invoice</span>
+                    </label>
+                    <div className="flex items-center gap-1 pl-5">
+                      <Button size="sm" variant="ghost" onClick={pickFolder}>
+                        Change Folder
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={removeFolder}>
+                        Stop Using
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-xs text-fg-muted">Keep every invoice PDF in one folder on this computer.</p>
+                    <Button size="sm" variant="secondary" icon={FolderDown} onClick={pickFolder}>
+                      Choose Folder
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Net Amount Summary */}
             <div className="pt-3 border-t border-line space-y-1">
@@ -1760,7 +1836,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                   <div>
                     <div style={label}>Billed to</div>
                     <div style={{ fontSize: 14.5, fontWeight: 700, color: INK, marginTop: 6 }}>{clientName || 'Client name'}</div>
-                    {phone && <div style={{ ...numStyle, color: MUTED, fontWeight: 500, marginTop: 3, fontSize: 11.5 }}>{phone}</div>}
+                    {phone && phone.trim() !== '+91' && <div style={{ ...numStyle, color: MUTED, fontWeight: 500, marginTop: 3, fontSize: 11.5 }}>{phone}</div>}
                   </div>
                   {gstin && (
                     <div style={{ textAlign: 'right' }}>
@@ -1928,7 +2004,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
             setPhone(finalClient.phone || '');
             setCity(finalClient.city || '');
             if (initialOutstanding && initialOutstanding > 0) {
-              setDebtorBalance(initialOutstanding);
+              loadBalance(initialOutstanding);
               setIncludeOutstanding(true);
             }
             setIsAddClientOpen(false);

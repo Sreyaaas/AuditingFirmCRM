@@ -131,10 +131,14 @@ async function everyday(role) {
     await click(button('Add DSC'));
     await type(field('Client'), 'Havos');
     await type(field('Holder name'), 'Test Holder');
+    await type(field('Holder PAN'), 'abcde1234f');
+    await pick(field('USB type', 'select'), 'HyperSecu');
     await setDate(field('Valid till'), '2031-03-31');
     await click(x(`${DIALOG}//button[@type='submit']`));
     await closed();
     must((await text('main tbody')).includes('Test Holder'), 'the DSC is not listed');
+    const row = await text('main tbody');
+    must(row.includes('ABCDE1234F') && row.includes('HyperSecu') && /days left/.test(row), 'PAN, USB type or days left is missing');
     await click(x("//main//tbody//button[contains(., 'Give Out')]"));
     if (await has(field('Given to'))) await type(field('Given to'), 'Client accountant');
     await click(x(`${DIALOG}//button[@type='submit']`));
@@ -222,11 +226,125 @@ async function invoices(role) {
     await check('invoices: opening one does not offer to save', async () => {
       await pick(By.css('main select[aria-label="Payment"]'), 'Paid and unpaid');
       await click(x('(//main//tbody//tr[1]//td//button)[1]'));
-      must(!(await has(x(`${DIALOG}//button[contains(., 'Save')]`))), 'Save is offered');
+      must(!(await has(x(`${DIALOG}//button[normalize-space(.)='Save Invoice']`))), 'Save is offered');
       await driver.actions().sendKeys(Key.ESCAPE).perform();
       await closed();
     });
   }
+}
+// What the firm asked for, that the everyday run above does not already cover.
+async function requests() {
+  await check('Master Data: add a client to an annual and a quarterly list', async () => {
+    for (const list of ['ITR (', 'Quarterly']) {
+      await go('Master Data');
+      await click(x(`//main//button[contains(., '${list}')]`));
+      await click(button('Add Client'));
+      await type(field('Client Name'), 'Test Master Client');
+      await click(x(`${DIALOG}//button[@type='submit']`));
+      await closed();
+      must((await text('main tbody')).includes('Test Master Client'), `not listed under ${list}`);
+    }
+  });
+  for (const [page, period] of [['Quarterly Compliance', /Q\d/], ['Annual Compliance', /FY|AY/]]) {
+    await check(`${page}: import from Master Data with ticks`, async () => {
+      await go(page);
+      const before = await tabCount('Open');
+      await click(button('Import Clients'));
+      const lists = await (await see(By.css('[role=dialog] select[aria-label="Master Data list"]'))).findElements(By.css('option'));
+      let ticked = false;
+      for (let i = 0; i < lists.length && !ticked; i++) {
+        await lists[i].click();
+        await wait(250);
+        const boxes = await driver.findElements(x(`${DIALOG}//label//input[@type='checkbox' and @aria-label and not(@disabled)]`));
+        if (boxes.length) {
+          await boxes[0].click();
+          ticked = true;
+        }
+      }
+      must(ticked, 'no Master Data list offers a client');
+      await click(button('Add Returns', DIALOG));
+      await closed();
+      await wait(400);
+      must((await tabCount('Open')) > before, 'no returns were added');
+      must(period.test(await text('main tbody')), 'the period is not shown');
+    });
+  }
+  for (const page of ['Annual Compliance', 'Other Assignments', 'Calls & Tickets']) {
+    await check(`${page}: high priority goes to the top`, async () => {
+      await go(page);
+      if (page === 'Other Assignments') {
+        await click(x("//main//button[contains(., 'New Assignment') or contains(., 'Add Assignment') or contains(., 'New Task')]"));
+        await pick(x(`(${DIALOG}//select[option[contains(., 'Havos')]])[1]`), 'Havos');
+        const title = x(`${DIALOG}//*[label[contains(., 'Title') or contains(., 'Assignment')]]//input[not(@type='date')]`);
+        if (await has(title)) await type(title, 'Test certificate');
+        await click(x(`${DIALOG}//button[@type='submit']`));
+        await closed();
+      }
+      const flags = "//main//button[starts-with(@aria-label, 'Priority for')]";
+      const label = await (await see(x(`(${flags})[last()]`))).getAttribute('aria-label');
+      await click(x(`(${flags})[last()]`));
+      await click(x("(//button[normalize-space(.)='High'])[last()]"));
+      const first = await (await see(x(`(${flags})[1]`))).getAttribute('aria-label');
+      must(first.includes('High') || /Urgent/.test(first), `first is "${first}", changed "${label}"`);
+    });
+  }
+  await check('Monthly: one client in two months shows as two tagged rows', async () => {
+    await go('Monthly Compliance');
+    await click(button('Import Clients'));
+    const months = await (await see(field('Month', 'select'))).findElements(By.css('option'));
+    must(months.length > 2, 'earlier months cannot be chosen');
+    const current = await (await see(field('Month', 'select'))).getAttribute('value');
+    for (const m of months) if ((await m.getAttribute('value')) !== current) { await m.click(); break; }
+    await click(x(`${DIALOG}//button[starts-with(normalize-space(.), 'Clients')]`));
+    await type(By.css('[role=dialog] input[placeholder^="Search"]'), 'Havos');
+    await click(x(`(${DIALOG}//label//input[@type='checkbox' and @aria-label and not(@disabled)])[1]`));
+    await click(button('Add Returns', DIALOG));
+    await closed();
+    await type(By.css('main input[placeholder^="Search"]'), 'Havos');
+    await wait(300);
+    const rows = await driver.findElements(By.css('main tbody tr'));
+    const tags = new Set();
+    for (const row of rows) tags.add(/(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) 20\d\d/.exec(await row.getText())?.[0]);
+    must(tags.size > 1, `tags: ${[...tags]}`);
+  });
+  await check('owner, home page and Master Data are trimmed as asked', async () => {
+    for (const page of ['Monthly Compliance', 'Other Assignments']) {
+      await go(page);
+      must(!/OWNER/i.test(await text('main thead')), `Owner is on ${page}`);
+    }
+    await go('Overview');
+    must(!/ITR/.test((await text()).split('Needs attention')[0]), 'an ITR figure is on the home page');
+    await go('Master Data');
+    const heads = (await text('main thead')).trim().split(/\s{2,}|\n/).join(' ');
+    must(!/FEES|TAX|OUTSTANDING|EMAIL|REFERENCE/i.test(heads), heads);
+    must(!/Professional fees/i.test(await text()), 'totals are on Master Data');
+  });
+  await check('Password Manager has Income Tax, GST, MCA and Others', async () => {
+    await go('Password Manager');
+    const page = await text();
+    for (const t of ['Income Tax', 'GST', 'MCA', 'Others']) must(page.includes(t), t);
+  });
+  await check('invoice PDF is saved in the chosen folder', async () => {
+    // The browser's own folder window cannot be driven, so a private test folder stands in for it.
+    await driver.executeAsyncScript(`const cb = arguments[arguments.length - 1];
+      navigator.storage.getDirectory().then((d) => d.getDirectoryHandle('Test invoices', { create: true })).then((d) => { window.__folder = d; window.showDirectoryPicker = async () => d; cb(); });`);
+    const files = () => driver.executeAsyncScript(`const cb = arguments[arguments.length - 1];
+      (async () => { const out = []; for await (const [n, h] of window.__folder.entries()) { const f = await h.getFile(); out.push(n + '|' + f.size + '|' + (await f.slice(0, 5).text())); } cb(out); })();`);
+    await go('Invoices');
+    await click(button('New Invoice'));
+    await pick(x(`(${DIALOG}//select[option[contains(., 'Havos')]])[1]`), 'Havos');
+    await click(button('Choose Folder', DIALOG));
+    must((await text('[role=dialog]')).includes('Test invoices'), 'the folder name is not shown');
+    await click(button('Save to Folder', DIALOG));
+    for (let i = 0; i < 40 && (await files()).length === 0; i++) await wait(500);
+    const [file] = await files();
+    must(file && /^Invoice_.*\.pdf\|\d{4,}\|%PDF-$/.test(file), `file: ${file}`);
+    await driver.wait(async () => (await driver.findElement(button('Save Invoice', DIALOG))).isEnabled(), 20000);
+    await driver.executeAsyncScript(`const cb = arguments[arguments.length - 1]; (async () => { for await (const n of window.__folder.keys()) await window.__folder.removeEntry(n); cb(); })();`);
+    await click(button('Save Invoice', DIALOG));
+    await driver.wait(async () => !(await has(x(DIALOG))), 30000, 'the invoice did not save');
+    must((await files()).length === 1, 'saving the invoice did not file its PDF');
+  });
 }
 const tabCountOf = async (payment) => {
   await pick(By.css('main select[aria-label="Payment"]'), payment);
@@ -250,6 +368,7 @@ const tabCountOf = async (payment) => {
       });
       if (role !== 'staff') await invoices(role);
       await everyday(role);
+      if (role === 'admin') await requests();
       const errors = (await driver.manage().logs().get('browser')).map((l) => l.message);
       await check('no errors in the browser console', async () => must(errors.length === 0, errors[0]?.slice(0, 600)));
     }
