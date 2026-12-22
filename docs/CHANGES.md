@@ -271,7 +271,7 @@ Dropdown lists remain in `practice_configs`.
 
 ## 6j. Client changes: priority, import, passwords, DSC, invoices, staff access (23 Dec 2026)
 
-**Database: run migrations 015 to 018, in order, before deploying this version.** 019 removes the old readable passwords and cannot be undone: run it only when the owner approves it separately.
+**Database: run migrations 015 to 018, in order, before deploying this version.** 019 removes the old readable passwords and cannot be undone: run it only when the owner approves it separately. The copy made before the update (schema `backup_20261223`, also with readable passwords) is dropped at the same time.
 
 * **Work pages** open on *Open*; finished work is under *Completed*. Every client and period is its own row with a period tag. Priority (`High` / `Medium`) is set by hand from the flag beside the client. Statuses go through `utils/work.ts`: use `isDone` / `isOverdue`, never compare status strings.
 * **Import Clients** (Monthly, Quarterly, Annual) replaces "Generate Month Tasks": tick people from Clients, Debtors or Master Data. Returns a client already has are skipped; people missing from Clients are added.
