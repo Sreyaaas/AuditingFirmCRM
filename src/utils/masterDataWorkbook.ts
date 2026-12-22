@@ -251,7 +251,6 @@ export function exportMasterDataToExcel(
     if (cfg.showItrType) row['ITR Type'] = r.itrType || '';
     row['Legal Constitution'] = r.legalConstitution || '';
     row['Username'] = r.username || '';
-    row['Password'] = r.password || '';
     if (cfg.showEmail) row['Email ID'] = r.email || '';
     if (cfg.showReference) row['Reference'] = r.reference || '';
     if (cfg.showNatureOfService) row['Nature of Service'] = r.natureOfService || '';
@@ -287,7 +286,6 @@ export function exportAllMasterDataToExcel(records: MasterDataRecord[]) {
       if (cfg.showItrType) row['ITR 3'] = r.itrType || '';
       row['Legal Constitution'] = r.legalConstitution || '';
       row['User name'] = r.username || '';
-      row['Password'] = r.password || '';
       if (cfg.showEmail) row['Email id'] = r.email || '';
       if (cfg.showReference) row['Reference'] = r.reference || '';
       if (cfg.showNatureOfService) row['Nature of service'] = r.natureOfService || '';

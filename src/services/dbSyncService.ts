@@ -1,5 +1,7 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { currentFyRange, localIsoDate } from '../utils/date';
+import { nextInvoiceNumber } from '../utils/invoiceStats';
+import { daysUntil } from '../utils/work';
 
 const POSTGREST_PAGE_SIZE = 1000;
 
@@ -61,7 +63,32 @@ import {
   SAMPLE_TASKS,
   SAMPLE_TICKETS,
 } from '../data/sampleData';
-import { recalcDebtor } from '../utils/debtors';
+import { mergeDebtorChange, recalcDebtor } from '../utils/debtors';
+
+/**
+ * Browser copies of the data are only for local sample mode. With a database connected nothing is
+ * kept in the browser: a shared office computer must not hold client records after use.
+ */
+const cache = {
+  getItem: (key: string): string | null => (isSupabaseConfigured() ? null : localStorage.getItem(key)),
+  setItem: (key: string, value: string) => {
+    if (!isSupabaseConfigured()) localStorage.setItem(key, value);
+  },
+};
+
+/** Saves with columns from a newer migration, and again without them if the database lacks them. */
+const saveTolerant = async <R extends { error: any }>(
+  payload: Record<string, any>,
+  newColumns: string[],
+  run: (p: Record<string, any>) => PromiseLike<R>
+): Promise<R> => {
+  const res = await run(payload);
+  if (!isMissingColumnError(res.error)) return res;
+  return run(Object.fromEntries(Object.entries(payload).filter(([k]) => !newColumns.includes(k))));
+};
+
+/** Database id of a staff member, or null when nobody is assigned. */
+const staffIdOrNull = (id?: string | null): string | null => (isUuid(id) ? id! : id && STAFF_ID_MAP[id] ? STAFF_ID_MAP[id] : null);
 
 // ==============================================================================
 // UUID COMPATIBILITY MAPPINGS (Bridging frontend IDs with Supabase PostgreSQL UUIDs)
@@ -109,7 +136,7 @@ export const ensureUuid = (id: string, type: 'client' | 'staff' | 'general' = 'g
 
 export const readLocalListOrSeed = <T>(key: string, seed: T[]): T[] => {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = cache.getItem(key);
     if (!raw) return seed;
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) && parsed.length > 0 ? parsed : seed;
@@ -165,7 +192,7 @@ export const DEFAULT_PRACTICE_CONFIGS: Record<string, string[]> = {
 
 export const fetchPracticeConfigs = async (): Promise<Record<string, string[]>> => {
   if (!isSupabaseConfigured()) {
-    const saved = localStorage.getItem('shameer_crm_practice_configs');
+    const saved = cache.getItem('shameer_crm_practice_configs');
     return saved ? JSON.parse(saved) : DEFAULT_PRACTICE_CONFIGS;
   }
 
@@ -175,7 +202,7 @@ export const fetchPracticeConfigs = async (): Promise<Record<string, string[]>> 
       .select('id, options');
 
     if (error || !data) {
-      const saved = localStorage.getItem('shameer_crm_practice_configs');
+      const saved = cache.getItem('shameer_crm_practice_configs');
       return saved ? JSON.parse(saved) : DEFAULT_PRACTICE_CONFIGS;
     }
 
@@ -186,7 +213,7 @@ export const fetchPracticeConfigs = async (): Promise<Record<string, string[]>> 
       }
     });
 
-    localStorage.setItem('shameer_crm_practice_configs', JSON.stringify(configs));
+    cache.setItem('shameer_crm_practice_configs', JSON.stringify(configs));
     return configs;
   } catch (err) {
     console.error('Failed to fetch practice configs:', err);
@@ -213,7 +240,7 @@ export const savePracticeConfigOption = async (
 
     const updatedOptions = [...existing, trimmed];
     currentConfigs[configId] = updatedOptions;
-    localStorage.setItem('shameer_crm_practice_configs', JSON.stringify(currentConfigs));
+    cache.setItem('shameer_crm_practice_configs', JSON.stringify(currentConfigs));
 
     if (isSupabaseConfigured()) {
       const { error } = await supabase
@@ -246,7 +273,7 @@ export const removePracticeConfigOption = async (
     const updatedOptions = existing.filter((opt) => opt !== optionToRemove);
 
     currentConfigs[configId] = updatedOptions;
-    localStorage.setItem('shameer_crm_practice_configs', JSON.stringify(currentConfigs));
+    cache.setItem('shameer_crm_practice_configs', JSON.stringify(currentConfigs));
 
     if (isSupabaseConfigured()) {
       const { error } = await supabase
@@ -309,7 +336,7 @@ export const fetchProfilesFromDb = async (): Promise<UserProfile[]> => {
       initials: row.name.split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase(),
     }));
 
-    localStorage.setItem('shameer_crm_profiles_local', JSON.stringify(mapped));
+    cache.setItem('shameer_crm_profiles_local', JSON.stringify(mapped));
     return mapped;
   } catch (err) {
     console.error('Fetch profiles error:', err);
@@ -319,10 +346,10 @@ export const fetchProfilesFromDb = async (): Promise<UserProfile[]> => {
 
 export const saveProfileToDb = async (profile: UserProfile): Promise<{ success: boolean; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_profiles_local');
+    const local = cache.getItem('shameer_crm_profiles_local');
     const existing: UserProfile[] = local ? JSON.parse(local) : SAMPLE_PROFILES;
     const updated = [profile, ...existing.filter(p => p.id !== profile.id && p.email !== profile.email)];
-    localStorage.setItem('shameer_crm_profiles_local', JSON.stringify(updated));
+    cache.setItem('shameer_crm_profiles_local', JSON.stringify(updated));
 
     if (isSupabaseConfigured()) {
       const dbPayload = {
@@ -353,11 +380,11 @@ export const saveProfileToDb = async (profile: UserProfile): Promise<{ success: 
 
 export const updateProfileInDb = async (userId: string, updates: Partial<UserProfile>): Promise<{ success: boolean; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_profiles_local');
+    const local = cache.getItem('shameer_crm_profiles_local');
     if (local) {
       const parsed: UserProfile[] = JSON.parse(local);
       const updated = parsed.map(p => p.id === userId ? { ...p, ...updates } : p);
-      localStorage.setItem('shameer_crm_profiles_local', JSON.stringify(updated));
+      cache.setItem('shameer_crm_profiles_local', JSON.stringify(updated));
     }
 
     if (isSupabaseConfigured()) {
@@ -407,8 +434,7 @@ export const fetchClientsFromDb = async (): Promise<Client[]> => {
     );
 
     if (error) {
-      console.error('Load failed (shameer_crm_clients_local):', error?.message);
-      return [];
+      throw new Error(error?.message || 'Could not load clients.');
     }
 
     const mapped: Client[] = data.map((row: any) => ({
@@ -427,34 +453,54 @@ export const fetchClientsFromDb = async (): Promise<Client[]> => {
       email: row.email || '',
       isRecurringGST: Boolean(row.is_recurring_gst),
       isRecurringStatutory: Boolean(row.is_recurring_statutory),
-      assignedStaffId: row.assigned_staff_id || 'staff-ameen',
+      assignedStaffId: row.assigned_staff_id || '',
       monthlyAuditFee: Number(row.monthly_audit_fee) || 0,
       city: row.city || 'Kochi',
       oneDriveFolderUrl: row.onedrive_folder_url || '',
       status: row.status || 'Active',
       gstUsername: row.gst_username || undefined,
-      gstPassword: row.gst_password || undefined,
       itUsername: row.it_username || undefined,
-      itPassword: row.it_password || undefined,
-      tracesPassword: row.traces_password || undefined,
     }));
 
-    localStorage.setItem('shameer_crm_clients_local', JSON.stringify(mapped));
+    cache.setItem('shameer_crm_clients_local', JSON.stringify(mapped));
     return mapped;
   } catch (err) {
     console.error('Fetch clients error:', err);
-    return [];
+    throw err;
   }
 };
 
-export const saveClientToDb = async (client: Client): Promise<{ success: boolean; id?: string; error?: string }> => {
+/** The next free number after the highest one stored, for codes like C-012 and TK-1034. */
+const nextStoredNumber = async (table: 'clients' | 'tickets', column: string, prefix: string, width: number): Promise<string> => {
+  let highest = 0;
+  for (let from = 0; ; from += 1000) {
+    const { data } = await supabase.from(table).select(column).order('id').range(from, from + 999);
+    for (const row of (data || []) as any[]) {
+      const value = String(row[column] || '').trim().toUpperCase();
+      if (value.startsWith(prefix)) highest = Math.max(highest, Number(value.slice(prefix.length)) || 0);
+    }
+    if (!data || data.length < 1000) break;
+  }
+  return `${prefix}${String(highest + 1).padStart(width, '0')}`;
+};
+
+/**
+ * Saves a client. One that is already stored is updated by its id. A new one is only ever inserted:
+ * if someone else used the same client code a moment ago, it gets the next free code instead, so it
+ * can never replace the other person's client.
+ */
+export const saveClientToDb = async (
+  client: Client,
+  { restore = false }: { restore?: boolean } = {}
+): Promise<{ success: boolean; id?: string; clientCode?: string; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_clients_local');
+    const local = cache.getItem('shameer_crm_clients_local');
     const existing: Client[] = local ? JSON.parse(local) : SAMPLE_CLIENTS;
     const updated = [client, ...existing.filter(c => c.clientCode !== client.clientCode && c.id !== client.id)];
-    localStorage.setItem('shameer_crm_clients_local', JSON.stringify(updated));
+    cache.setItem('shameer_crm_clients_local', JSON.stringify(updated));
 
     let persistedId: string | undefined = isUuid(client.id) ? client.id : undefined;
+    let clientCode = client.clientCode;
 
     if (isSupabaseConfigured()) {
       const basePayload: any = {
@@ -469,7 +515,7 @@ export const saveClientToDb = async (client: Client): Promise<{ success: boolean
         email: client.email,
         is_recurring_gst: client.isRecurringGST,
         is_recurring_statutory: client.isRecurringStatutory,
-        assigned_staff_id: ensureUuid(client.assignedStaffId, 'staff'),
+        assigned_staff_id: staffIdOrNull(client.assignedStaffId),
         monthly_audit_fee: client.monthlyAuditFee,
         city: client.city,
         onedrive_folder_url: client.oneDriveFolderUrl,
@@ -483,59 +529,36 @@ export const saveClientToDb = async (client: Client): Promise<{ success: boolean
         partner_phone: client.partnerPhone || null,
         secondary_phone: client.secondaryPhone || null,
         gst_username: client.gstUsername || null,
-        gst_password: client.gstPassword || null,
         it_username: client.itUsername || null,
-        it_password: client.itPassword || null,
-        traces_password: client.tracesPassword || null,
+        // Passwords are sent only when one was typed; the database moves them into the password vault.
+        ...(client.gstPassword ? { gst_password: client.gstPassword } : {}),
+        ...(client.itPassword ? { it_password: client.itPassword } : {}),
+        ...(client.tracesPassword ? { traces_password: client.tracesPassword } : {}),
       };
 
-      const clientUuid = ensureUuid(client.id, 'client');
-      const { data: existingClient } = await supabase
-        .from('clients')
-        .select('id')
-        .or(`id.eq.${clientUuid},client_code.eq.${quotePostgrestVal(client.clientCode || '')}`)
-        .maybeSingle();
-
-      let error: any = null;
-      if (existingClient?.id) {
-        persistedId = existingClient.id;
-        const updateRes = await supabase
+      let stored = false;
+      if (persistedId) {
+        const { data: rows, error } = await supabase.from('clients').update(extendedPayload).eq('id', persistedId).select('id');
+        if (error) return { success: false, error: error.code === '23505' ? `Client code ${clientCode} is already used` : error.message };
+        stored = Boolean(rows && rows.length > 0);
+        if (!stored && !restore) return { success: false, error: NO_ROW_UPDATED };
+      }
+      for (let attempt = 0; !stored; attempt++) {
+        const { data, error } = await supabase
           .from('clients')
-          .update(extendedPayload)
-          .eq('id', existingClient.id);
-        error = updateRes.error;
-        if (isMissingColumnError(error)) {
-          const fallback = await supabase
-            .from('clients')
-            .update(basePayload)
-            .eq('id', existingClient.id);
-          error = fallback.error;
-        }
-      } else {
-        const insertRes = await supabase
-          .from('clients')
-          .upsert(extendedPayload, { onConflict: 'client_code' })
+          .insert({ ...extendedPayload, client_code: clientCode, ...(persistedId ? { id: persistedId } : {}) })
           .select('id')
           .single();
-        error = insertRes.error;
-        persistedId = insertRes.data?.id || persistedId;
-        if (error && (error.message?.includes('column') || error.code === '42703')) {
-          const fallback = await supabase
-            .from('clients')
-            .upsert(basePayload, { onConflict: 'client_code' })
-            .select('id')
-            .single();
-          error = fallback.error;
-          persistedId = fallback.data?.id || persistedId;
+        if (!error) {
+          persistedId = data?.id || persistedId;
+          break;
         }
-      }
-
-      if (error) {
-        return { success: false, error: error.message };
+        if (error.code !== '23505' || attempt >= 4) return { success: false, error: error.message };
+        clientCode = await nextStoredNumber('clients', 'client_code', 'C-', 3);
       }
     }
 
-    return { success: true, id: persistedId };
+    return { success: true, id: persistedId, clientCode };
   } catch (err: any) {
     return { success: false, error: err.message };
   }
@@ -543,11 +566,11 @@ export const saveClientToDb = async (client: Client): Promise<{ success: boolean
 
 export const updateClientInDb = async (clientId: string, updates: Partial<Client>): Promise<{ success: boolean; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_clients_local');
+    const local = cache.getItem('shameer_crm_clients_local');
     if (local) {
       const parsed: Client[] = JSON.parse(local);
       const updated = parsed.map(c => (c.id === clientId || c.clientCode === clientId) ? { ...c, ...updates } : c);
-      localStorage.setItem('shameer_crm_clients_local', JSON.stringify(updated));
+      cache.setItem('shameer_crm_clients_local', JSON.stringify(updated));
     }
 
     if (isSupabaseConfigured()) {
@@ -568,14 +591,14 @@ export const updateClientInDb = async (clientId: string, updates: Partial<Client
       if (updates.status) dbUpdates.status = updates.status;
       if (updates.isRecurringGST !== undefined) dbUpdates.is_recurring_gst = updates.isRecurringGST;
       if (updates.isRecurringStatutory !== undefined) dbUpdates.is_recurring_statutory = updates.isRecurringStatutory;
-      if (updates.assignedStaffId) dbUpdates.assigned_staff_id = ensureUuid(updates.assignedStaffId, 'staff');
+      if (updates.assignedStaffId) dbUpdates.assigned_staff_id = staffIdOrNull(updates.assignedStaffId);
       if (updates.monthlyAuditFee !== undefined) dbUpdates.monthly_audit_fee = updates.monthlyAuditFee;
       if (updates.oneDriveFolderUrl) dbUpdates.onedrive_folder_url = updates.oneDriveFolderUrl;
       if (updates.gstUsername !== undefined) dbUpdates.gst_username = updates.gstUsername || null;
-      if (updates.gstPassword !== undefined) dbUpdates.gst_password = updates.gstPassword || null;
+      if (updates.gstPassword) dbUpdates.gst_password = updates.gstPassword;
       if (updates.itUsername !== undefined) dbUpdates.it_username = updates.itUsername || null;
-      if (updates.itPassword !== undefined) dbUpdates.it_password = updates.itPassword || null;
-      if (updates.tracesPassword !== undefined) dbUpdates.traces_password = updates.tracesPassword || null;
+      if (updates.itPassword) dbUpdates.it_password = updates.itPassword;
+      if (updates.tracesPassword) dbUpdates.traces_password = updates.tracesPassword;
 
       const uuid = ensureUuid(clientId, 'client');
       const { error } = await supabase
@@ -596,6 +619,7 @@ export const updateClientInDb = async (clientId: string, updates: Partial<Client
 // ==============================================================================
 
 const TASKS_LOCAL_KEY = 'shameer_crm_tasks_v2';
+const TASK_NEW_COLUMNS = ['client_name', 'priority', 'filed_at'];
 
 export const fetchTasksFromDb = async (): Promise<MonthlyTask[]> => {
   if (!isSupabaseConfigured()) {
@@ -613,8 +637,7 @@ export const fetchTasksFromDb = async (): Promise<MonthlyTask[]> => {
     );
 
     if (error) {
-      console.error('Load failed (tasks):', error?.message);
-      return [];
+      throw new Error(error?.message || 'Could not load tasks.');
     }
 
     const mapped: MonthlyTask[] = data.map((t: any) => {
@@ -638,13 +661,13 @@ export const fetchTasksFromDb = async (): Promise<MonthlyTask[]> => {
 
       return {
         id: t.id,
-        clientId: t.client_id,
-        clientName: t.clients?.name || t.client_name || 'Client',
-        tradeName: t.clients?.trade_name || t.clients?.name || 'Client',
+        clientId: t.client_id || '',
+        clientName: t.clients?.name || t.client_name || 'Client not linked',
+        tradeName: t.clients?.trade_name || t.clients?.name || t.client_name || 'Client not linked',
         gstin: t.clients?.gstin || t.gstin || '',
         filingType: t.filing_type,
         period: t.period,
-        assignedStaffId: t.assigned_staff_id || 'staff-ameen',
+        assignedStaffId: t.assigned_staff_id || '',
         status: t.status,
         dueDate: t.due_date,
         daysRemaining: t.due_date ? daysUntil(t.due_date) : 0,
@@ -658,24 +681,30 @@ export const fetchTasksFromDb = async (): Promise<MonthlyTask[]> => {
         financialYear: fy || undefined,
         assignmentTitle: asTitle || undefined,
         estimatedFee: fee,
-        lastUpdated: 'Synced with Supabase cloud',
+        lastUpdated: t.updated_at || '',
+        priority: t.priority && t.priority !== 'Normal' ? t.priority : undefined,
+        filedDate: t.filed_at ? localIsoDate(new Date(t.filed_at)) : undefined,
       };
     });
 
-    localStorage.setItem(TASKS_LOCAL_KEY, JSON.stringify(mapped));
+    cache.setItem(TASKS_LOCAL_KEY, JSON.stringify(mapped));
     return mapped;
   } catch (err) {
+    // Passed on: an empty list here would look like every task had been deleted.
     console.error('Fetch tasks error:', err);
-    return [];
+    throw err;
   }
 };
 
+/** A record from a backup already has a database id: it goes back under that id, never as a second copy. */
+const withStoredId = (row: any, id: string) => (isUuid(id) ? { ...row, id } : row);
+
 export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolean; id?: string; error?: string }> => {
   try {
-    const local = localStorage.getItem(TASKS_LOCAL_KEY);
+    const local = cache.getItem(TASKS_LOCAL_KEY);
     const existing: MonthlyTask[] = local ? JSON.parse(local) : SAMPLE_TASKS;
     const updated = [task, ...existing.filter(t => t.id !== task.id)];
-    localStorage.setItem(TASKS_LOCAL_KEY, JSON.stringify(updated));
+    cache.setItem(TASKS_LOCAL_KEY, JSON.stringify(updated));
 
     let persistedId: string | undefined = isUuid(task.id) ? task.id : undefined;
 
@@ -693,13 +722,16 @@ export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolea
         if (matchedClient?.id) clientUuid = matchedClient.id;
       }
 
-      const staffUuid = ensureUuid(task.assignedStaffId, 'staff');
+      const staffUuid = staffIdOrNull(task.assignedStaffId);
 
       const metaTag = `[Category: ${task.category || 'monthly'}${task.financialYear ? ` | FY: ${task.financialYear}` : ''}${task.assignmentTitle ? ` | Assignment: ${task.assignmentTitle}` : ''}${task.estimatedFee ? ` | Fee: ${task.estimatedFee}` : ''}]`;
       const combinedNotes = task.notes ? `${metaTag} ${task.notes}` : metaTag;
 
       const dbPayload: any = {
         client_id: clientUuid,
+        client_name: (task.tradeName || task.clientName || '').trim() || null,
+        priority: task.priority || 'Normal',
+        filed_at: task.status === 'Filed' || task.status === 'Completed' ? new Date().toISOString() : null,
         filing_type: task.filingType,
         period: task.period,
         assigned_staff_id: staffUuid,
@@ -718,7 +750,7 @@ export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolea
         updated_at: new Date().toISOString()
       };
 
-      let { data: inserted, error } = await supabase.from('tasks').insert([dbPayload]).select('id').single();
+      let { data: inserted, error } = await saveTolerant(dbPayload, TASK_NEW_COLUMNS, (p) => supabase.from('tasks').upsert([withStoredId(p, task.id)], { onConflict: 'id' }).select('id').single());
       if (error && (error.code === '23502' || error.code === '23503' || error.message?.includes('tasks_client_id_fkey')) && !clientUuid && (task.tradeName || task.clientName)) {
         const autoName = (task.tradeName || task.clientName).trim();
         const autoCode = `C-${Date.now().toString().slice(-6)}`;
@@ -741,7 +773,7 @@ export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolea
         if (createdClient?.id) {
           dbPayload.client_id = createdClient.id;
           clientUuid = createdClient.id;
-          const retryRes = await supabase.from('tasks').insert([dbPayload]).select('id').single();
+          const retryRes = await saveTolerant(dbPayload, TASK_NEW_COLUMNS, (p) => supabase.from('tasks').upsert([withStoredId(p, task.id)], { onConflict: 'id' }).select('id').single());
           inserted = retryRes.data;
           error = retryRes.error;
         }
@@ -778,16 +810,47 @@ export const saveTaskToDb = async (task: MonthlyTask): Promise<{ success: boolea
   }
 };
 
+/** Saves many new tasks in one go: either all of them are saved or none. Returns their ids in order. */
+export const saveTasksToDb = async (tasks: MonthlyTask[]): Promise<{ ids?: string[]; error?: string }> => {
+  if (tasks.length === 0) return { ids: [] };
+  if (!isSupabaseConfigured()) {
+    const list = readLocalListOrSeed<MonthlyTask>(TASKS_LOCAL_KEY, SAMPLE_TASKS);
+    cache.setItem(TASKS_LOCAL_KEY, JSON.stringify([...tasks, ...list]));
+    return { ids: tasks.map((t) => t.id) };
+  }
+  const rows = tasks.map((t) => ({
+    id: crypto.randomUUID(),
+    client_id: isUuid(t.clientId) ? t.clientId : null,
+    client_name: (t.tradeName || t.clientName || '').trim() || null,
+    filing_type: t.filingType,
+    period: t.period,
+    assigned_staff_id: staffIdOrNull(t.assignedStaffId),
+    status: t.status,
+    due_date: t.dueDate,
+    phone: t.phone || null,
+    category: t.category || 'monthly',
+    financial_year: t.financialYear || null,
+    estimated_fee: t.estimatedFee || 0,
+    tax_payable: t.taxPayable || 0,
+    priority: t.priority || 'Normal',
+  }));
+  let { error } = await supabase.from('tasks').insert(rows);
+  if (isMissingColumnError(error)) {
+    ({ error } = await supabase.from('tasks').insert(rows.map(({ client_name: _n, priority: _p, ...rest }) => rest)));
+  }
+  return error ? { error: error.message } : { ids: rows.map((r) => r.id) };
+};
+
 /** Saves edits to an existing task (title, client, staff, dates, fee, notes). Never inserts. */
 const NOT_SAVED_YET = 'This item is still being saved. Wait a moment, refresh the page and try again.';
 const NO_ROW_UPDATED = 'Nothing was changed in the database (the item may have been deleted, or you may not have permission). Refresh the page.';
 
 export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: boolean; error?: string }> => {
   try {
-    const local = localStorage.getItem(TASKS_LOCAL_KEY);
+    const local = cache.getItem(TASKS_LOCAL_KEY);
     if (local) {
       const parsed: MonthlyTask[] = JSON.parse(local);
-      localStorage.setItem(TASKS_LOCAL_KEY, JSON.stringify(parsed.map((t) => (t.id === task.id ? task : t))));
+      cache.setItem(TASKS_LOCAL_KEY, JSON.stringify(parsed.map((t) => (t.id === task.id ? task : t))));
     }
     if (!isSupabaseConfigured()) return { success: true };
     if (!isUuid(task.id)) return { success: false, error: NOT_SAVED_YET };
@@ -805,13 +868,14 @@ export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: bool
       if (matchedClient?.id) clientUuid = matchedClient.id;
     }
 
-    const { data: updatedRows, error } = await supabase
-      .from('tasks')
-      .update({
+    const { data: updatedRows, error } = await saveTolerant(
+      {
         client_id: clientUuid,
+        client_name: (task.tradeName || task.clientName || '').trim() || null,
+        priority: task.priority || 'Normal',
         filing_type: task.filingType,
         period: task.period,
-        assigned_staff_id: ensureUuid(task.assignedStaffId, 'staff'),
+        assigned_staff_id: staffIdOrNull(task.assignedStaffId),
         status: task.status,
         due_date: task.dueDate,
         phone: task.phone || null,
@@ -822,9 +886,10 @@ export const updateTaskInDb = async (task: MonthlyTask): Promise<{ success: bool
         arn_number: task.arnNumber || null,
         tax_payable: task.taxPayable || 0,
         updated_at: new Date().toISOString(),
-      })
-      .eq('id', task.id)
-      .select('id');
+      },
+      TASK_NEW_COLUMNS,
+      (p) => supabase.from('tasks').update(p).eq('id', task.id).select('id')
+    );
     if (error) return { success: false, error: error.message };
     return updatedRows && updatedRows.length > 0 ? { success: true } : { success: false, error: NO_ROW_UPDATED };
   } catch (err: any) {
@@ -838,7 +903,7 @@ export const updateTaskStatusInDb = async (
   arnNumber?: string
 ): Promise<{ success: boolean; error?: string }> => {
   try {
-    const local = localStorage.getItem(TASKS_LOCAL_KEY);
+    const local = cache.getItem(TASKS_LOCAL_KEY);
     if (local) {
       const parsed: MonthlyTask[] = JSON.parse(local);
       const updated = parsed.map(t => t.id === taskId ? {
@@ -847,7 +912,7 @@ export const updateTaskStatusInDb = async (
         arnNumber: arnNumber || t.arnNumber,
         lastUpdated: 'Just now'
       } : t);
-      localStorage.setItem(TASKS_LOCAL_KEY, JSON.stringify(updated));
+      cache.setItem(TASKS_LOCAL_KEY, JSON.stringify(updated));
     }
 
     if (isSupabaseConfigured()) {
@@ -857,8 +922,11 @@ export const updateTaskStatusInDb = async (
         updated_at: new Date().toISOString()
       };
       if (arnNumber) updates.arn_number = arnNumber;
+      updates.filed_at = newStatus === 'Filed' || newStatus === 'Completed' ? new Date().toISOString() : null;
 
-      const { data: rows, error } = await supabase.from('tasks').update(updates).eq('id', taskId).select('id');
+      const { data: rows, error } = await saveTolerant(updates, TASK_NEW_COLUMNS, (p) =>
+        supabase.from('tasks').update(p).eq('id', taskId).select('id')
+      );
       if (error) return { success: false, error: error.message };
       if (!rows || rows.length === 0) return { success: false, error: NO_ROW_UPDATED };
     }
@@ -872,6 +940,8 @@ export const updateTaskStatusInDb = async (
 // ==============================================================================
 // 5. ANNUAL TAX RETURNS (ITR) SYNC
 // ==============================================================================
+
+const ITR_NEW_COLUMNS = ['priority', 'filed_at'];
 
 export const fetchItrFilingsFromDb = async (): Promise<ITRFiling[]> => {
   if (!isSupabaseConfigured()) {
@@ -889,49 +959,51 @@ export const fetchItrFilingsFromDb = async (): Promise<ITRFiling[]> => {
     );
 
     if (error) {
-      console.error('Load failed (itr_filings):', error?.message);
-      return [];
+      throw new Error(error?.message || 'Could not load returns.');
     }
 
     const mapped: ITRFiling[] = data.map((row: any) => ({
       id: row.id,
-      clientId: row.client_id,
-      clientName: row.clients?.name || 'Client',
-      pan: row.pan,
+      clientId: row.client_id || '',
+      clientName: row.clients?.name || 'Client not linked',
+      pan: row.pan || '',
       entityType: row.clients?.entity_type || 'Private Limited',
       itrForm: row.itr_form,
       assessmentYear: row.assessment_year,
       financialYear: row.financial_year || currentFyRange().prevFyLabel,
-      assignedStaffId: row.assigned_staff_id || 'staff-ameen',
+      assignedStaffId: row.assigned_staff_id || '',
       status: row.status as ITRStatus,
       dueDate: row.due_date,
       regime: row.regime || 'New Regime (115BAC)',
       taxLiabilityOrRefund: Number(row.tax_liability_or_refund) || 0,
       acknowledgmentNo: row.acknowledgment_no || '',
-      lastActivity: 'Synced with Supabase',
+      lastActivity: row.updated_at || '',
+      priority: row.priority && row.priority !== 'Normal' ? row.priority : undefined,
+      filedDate: row.filed_at ? localIsoDate(new Date(row.filed_at)) : undefined,
       phone: row.phone || ''
     }));
 
-    localStorage.setItem('shameer_crm_itr_filings_v2', JSON.stringify(mapped));
+    cache.setItem('shameer_crm_itr_filings_v2', JSON.stringify(mapped));
     return mapped;
   } catch (err) {
     console.error('Fetch ITR error:', err);
-    return [];
+    throw err;
   }
 };
 
 export const saveItrFilingToDb = async (itr: ITRFiling): Promise<{ success: boolean; id?: string; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_itr_filings_v2');
+    const local = cache.getItem('shameer_crm_itr_filings_v2');
     const existing: ITRFiling[] = local ? JSON.parse(local) : SAMPLE_ITR;
     const updated = [itr, ...existing.filter(i => i.id !== itr.id)];
-    localStorage.setItem('shameer_crm_itr_filings_v2', JSON.stringify(updated));
+    cache.setItem('shameer_crm_itr_filings_v2', JSON.stringify(updated));
 
     let persistedId: string | undefined = isUuid(itr.id) ? itr.id : undefined;
 
     if (isSupabaseConfigured()) {
-      const clientUuid = ensureUuid(itr.clientId, 'client');
-      const staffUuid = ensureUuid(itr.assignedStaffId, 'staff');
+      if (!isUuid(itr.clientId)) return { success: false, error: 'Choose a client from the list first.' };
+      const clientUuid = itr.clientId;
+      const staffUuid = staffIdOrNull(itr.assignedStaffId);
 
       const dbPayload = {
         client_id: clientUuid,
@@ -946,10 +1018,11 @@ export const saveItrFilingToDb = async (itr: ITRFiling): Promise<{ success: bool
         tax_liability_or_refund: itr.taxLiabilityOrRefund,
         acknowledgment_no: itr.acknowledgmentNo || null,
         phone: itr.phone || null,
+        priority: itr.priority || 'Normal',
         updated_at: new Date().toISOString()
       };
 
-      const { data: inserted, error } = await supabase.from('itr_filings').insert([dbPayload]).select('id').single();
+      const { data: inserted, error } = await saveTolerant(dbPayload, ITR_NEW_COLUMNS, (p) => supabase.from('itr_filings').upsert([withStoredId(p, itr.id)], { onConflict: 'id' }).select('id').single());
       if (error) {
         return { success: false, error: error.message };
       }
@@ -964,27 +1037,28 @@ export const saveItrFilingToDb = async (itr: ITRFiling): Promise<{ success: bool
 
 export const updateItrFilingInDb = async (itr: ITRFiling): Promise<{ success: boolean; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_itr_filings_v2');
+    const local = cache.getItem('shameer_crm_itr_filings_v2');
     if (local) {
       const parsed: ITRFiling[] = JSON.parse(local);
-      localStorage.setItem('shameer_crm_itr_filings_v2', JSON.stringify(parsed.map((i) => (i.id === itr.id ? itr : i))));
+      cache.setItem('shameer_crm_itr_filings_v2', JSON.stringify(parsed.map((i) => (i.id === itr.id ? itr : i))));
     }
     if (!isSupabaseConfigured()) return { success: true };
     if (!isUuid(itr.id)) return { success: false, error: NOT_SAVED_YET };
-    const { data: rows, error } = await supabase
-      .from('itr_filings')
-      .update({
+    const { data: rows, error } = await saveTolerant(
+      {
         itr_form: itr.itrForm,
-        assigned_staff_id: ensureUuid(itr.assignedStaffId, 'staff'),
+        priority: itr.priority || 'Normal',
+        assigned_staff_id: staffIdOrNull(itr.assignedStaffId),
         due_date: itr.dueDate,
         regime: itr.regime,
         tax_liability_or_refund: itr.taxLiabilityOrRefund || 0,
         acknowledgment_no: itr.acknowledgmentNo || null,
         phone: itr.phone || null,
         updated_at: new Date().toISOString(),
-      })
-      .eq('id', itr.id)
-      .select('id');
+      },
+      ITR_NEW_COLUMNS,
+      (p) => supabase.from('itr_filings').update(p).eq('id', itr.id).select('id')
+    );
     if (error) return { success: false, error: error.message };
     return rows && rows.length > 0 ? { success: true } : { success: false, error: NO_ROW_UPDATED };
   } catch (err: any) {
@@ -998,7 +1072,7 @@ export const updateItrFilingStatusInDb = async (
   ackNo?: string
 ): Promise<{ success: boolean; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_itr_filings_v2');
+    const local = cache.getItem('shameer_crm_itr_filings_v2');
     if (local) {
       const parsed: ITRFiling[] = JSON.parse(local);
       const updated = parsed.map(itr => itr.id === id ? {
@@ -1007,7 +1081,7 @@ export const updateItrFilingStatusInDb = async (
         acknowledgmentNo: ackNo || itr.acknowledgmentNo,
         lastActivity: 'Just now'
       } : itr);
-      localStorage.setItem('shameer_crm_itr_filings_v2', JSON.stringify(updated));
+      cache.setItem('shameer_crm_itr_filings_v2', JSON.stringify(updated));
     }
 
     if (isSupabaseConfigured()) {
@@ -1017,8 +1091,11 @@ export const updateItrFilingStatusInDb = async (
         updated_at: new Date().toISOString()
       };
       if (ackNo) updates.acknowledgment_no = ackNo;
+      updates.filed_at = newStatus === 'Filed & e-Verified' ? new Date().toISOString() : null;
 
-      const { data: rows, error } = await supabase.from('itr_filings').update(updates).eq('id', id).select('id');
+      const { data: rows, error } = await saveTolerant(updates, ITR_NEW_COLUMNS, (p) =>
+        supabase.from('itr_filings').update(p).eq('id', id).select('id')
+      );
       if (error) return { success: false, error: error.message };
       if (!rows || rows.length === 0) return { success: false, error: NO_ROW_UPDATED };
     }
@@ -1040,7 +1117,7 @@ const GST_LOCAL_KEY = 'sa_crm_gst_returns';
 const readLocalList = readLocalListOrSeed;
 const writeLocalList = (key: string, list: unknown[]) => {
   try {
-    localStorage.setItem(key, JSON.stringify(list));
+    cache.setItem(key, JSON.stringify(list));
   } catch {
     /* ignore */
   }
@@ -1082,25 +1159,10 @@ export const fetchDebtorsFromDb = async (): Promise<DebtorRecord[]> => {
     throw new Error(error?.message || 'Could not load debtor accounts.');
   }
   try {
-    return data.map((row: any, idx: number) =>
-      recalcDebtor({
-        sNo: row.s_no || idx + 1,
-        id: row.id,
-        clientId: row.client_id || undefined,
-        clientName: row.client_name,
-        phone: row.phone || '',
-        entityType: row.entity_type || '',
-        assignedStaff: row.assigned_staff || '',
-        months: ledgerFromRow(row),
-        currentBalance: Number(row.current_balance) || 0,
-        status: row.status || 'Pending',
-        agingBucket: row.aging_bucket || '0-30 Days',
-        lastReminderSent: row.last_reminder_sent || undefined,
-      })
-    );
+    return data.map((row: any, idx: number) => mapDebtorRow(row, idx + 1));
   } catch (err) {
     console.error('Fetch debtors error:', err);
-    return [];
+    throw err;
   }
 };
 
@@ -1119,8 +1181,31 @@ const debtorPayload = (d: DebtorRecord) => ({
   updated_at: new Date().toISOString(),
 });
 
-/** Saves one debtor account (after a payment, bill, or client sync) and returns the persisted UUID if available. */
-export const saveDebtorToDb = async (debtor: DebtorRecord): Promise<{ id?: string; error?: string }> => {
+const mapDebtorRow = (row: any, sNo: number): DebtorRecord =>
+  recalcDebtor({
+    sNo: row.s_no || sNo,
+    id: row.id,
+    clientId: row.client_id || undefined,
+    clientName: row.client_name,
+    phone: row.phone || '',
+    entityType: row.entity_type || '',
+    assignedStaff: row.assigned_staff || '',
+    months: ledgerFromRow(row),
+    currentBalance: Number(row.current_balance) || 0,
+    status: row.status || 'Pending',
+    agingBucket: row.aging_bucket || '0-30 Days',
+    lastReminderSent: row.last_reminder_sent || undefined,
+  });
+
+/**
+ * Saves one debtor account. Pass `before` (the account as it was before this change) for every
+ * payment or bill: the change is then added to the newest copy in the database, so two people
+ * working on the same account at once never lose each other's entries. `saved` is the result.
+ */
+export const saveDebtorToDb = async (
+  debtor: DebtorRecord,
+  before?: DebtorRecord
+): Promise<{ id?: string; saved?: DebtorRecord; error?: string }> => {
   if (!isSupabaseConfigured()) {
     const list = readLocalList<DebtorRecord>(DEBTORS_LOCAL_KEY, SAMPLE_DEBTORS);
     writeLocalList(DEBTORS_LOCAL_KEY, [debtor, ...list.filter((d) => d.id !== debtor.id)].sort((a, b) => a.sNo - b.sNo));
@@ -1128,8 +1213,23 @@ export const saveDebtorToDb = async (debtor: DebtorRecord): Promise<{ id?: strin
   }
   const payload = debtorPayload(debtor);
   if (isUuid(debtor.id)) {
-    const { error } = await supabase.from('debtor_records').update(payload).eq('id', debtor.id);
-    return error ? { error: error.message } : { id: debtor.id };
+    if (!before) {
+      const { data: rows, error } = await supabase.from('debtor_records').update(payload).eq('id', debtor.id).select('id');
+      if (error) return { error: error.message };
+      return rows && rows.length > 0 ? { id: debtor.id } : { error: NO_ROW_UPDATED };
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { data: row, error: readErr } = await supabase.from('debtor_records').select('*').eq('id', debtor.id).maybeSingle();
+      if (readErr) return { error: readErr.message };
+      if (!row) return { error: 'This account no longer exists. Refresh the page.' };
+      const merged = mergeDebtorChange(before, debtor, mapDebtorRow(row, debtor.sNo));
+      const save = supabase.from('debtor_records').update(debtorPayload(merged)).eq('id', debtor.id);
+      // Only written if nobody has changed the row since it was read; otherwise read it again.
+      const { data: rows, error } = await (row.updated_at ? save.eq('updated_at', row.updated_at) : save).select('id');
+      if (error) return { error: error.message };
+      if (rows && rows.length > 0) return { id: debtor.id, saved: merged };
+    }
+    return { error: 'The account could not be updated. Refresh the page and try again.' };
   }
 
   // Match by client_name (unique index on lower(client_name)) with LIKE wildcards escaped
@@ -1280,8 +1380,7 @@ export const fetchBillingsFromDb = async (): Promise<OfficeBillingEntry[]> => {
         .range(from, to)
     );
     if (error) {
-      console.error('Load failed (office_billings):', error?.message);
-      return [];
+      throw new Error(error?.message || 'Could not load invoices.');
     }
     return data.map((r: any) => ({
       id: r.id,
@@ -1314,11 +1413,21 @@ export const fetchBillingsFromDb = async (): Promise<OfficeBillingEntry[]> => {
     }));
   } catch (err) {
     console.error('Fetch billings error:', err);
-    return [];
+    throw err;
   }
 };
 
-export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?: string; error?: string }> => {
+export const INVOICE_NUMBER_TAKEN = 'INVOICE_NUMBER_TAKEN';
+
+/**
+ * Saves an invoice. `isNew` never touches an existing row: if somebody else has just used the
+ * number, nothing is written and `nextNumber` holds the next free one. `expectedReceived` stops a
+ * payment from overwriting one that another person recorded on the same invoice.
+ */
+export const saveBillingToDb = async (
+  entry: OfficeBillingEntry,
+  options: { isNew?: boolean; expectedReceived?: number } = {}
+): Promise<{ id?: string; error?: string; nextNumber?: string }> => {
   if (!isSupabaseConfigured()) {
     const list = readLocalList(BILLINGS_LOCAL_KEY, SAMPLE_BILLINGS);
     const exists = list.some((b) => (entry.id && b.id === entry.id) || (entry.invoiceNumber && b.invoiceNumber === entry.invoiceNumber));
@@ -1363,8 +1472,20 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
   const { previous_outstanding: _po, ...extendedWithoutOutstanding } = extendedFields;
   const isColumnError = isMissingColumnError;
 
+  const numberTaken = async () => {
+    const prefix = (entry.invoiceNumber || '').replace(/\d+$/, '');
+    const { data } = await fetchAllRows((from, to) =>
+      supabase.from('office_billings').select('invoice_number').like('invoice_number', `${escapeLikeExact(prefix)}%`).order('id').range(from, to)
+    );
+    return { error: INVOICE_NUMBER_TAKEN, nextNumber: nextInvoiceNumber(data.map((r: any) => r.invoice_number), prefix) };
+  };
+
   let existingId: string | undefined = isUuid(entry.id) ? entry.id : undefined;
-  if (!existingId && entry.invoiceNumber) {
+  if (options.isNew && entry.invoiceNumber) {
+    const { data: taken, error: checkErr } = await supabase.from('office_billings').select('id').eq('invoice_number', entry.invoiceNumber).limit(1);
+    if (checkErr) return { error: checkErr.message };
+    if (taken && taken.length > 0) return numberTaken();
+  } else if (!existingId && entry.invoiceNumber) {
     const { data: existing } = await supabase
       .from('office_billings')
       .select('id')
@@ -1375,7 +1496,12 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
 
   if (existingId) {
     const updateInvNo = entry.invoiceNumber !== undefined ? { invoice_number: entry.invoiceNumber } : {};
-    let { error } = await supabase.from('office_billings').update({ ...extendedFields, ...updateInvNo }).eq('id', existingId);
+    const update = supabase.from('office_billings').update({ ...extendedFields, ...updateInvNo }).eq('id', existingId);
+    const guarded = options.expectedReceived === undefined ? update : update.eq('received_amount', options.expectedReceived);
+    let { data: changed, error } = await guarded.select('id');
+    if (!error && (!changed || changed.length === 0)) {
+      return { error: options.expectedReceived === undefined ? NO_ROW_UPDATED : 'Someone else has just recorded a payment on this invoice. Refresh the page and check it first.' };
+    }
     if (isColumnError(error)) {
       ({ error } = await supabase.from('office_billings').update({ ...extendedWithoutOutstanding, ...updateInvNo }).eq('id', existingId));
     }
@@ -1407,6 +1533,7 @@ export const saveBillingToDb = async (entry: OfficeBillingEntry): Promise<{ id?:
     inserted = fallback.data;
     error = fallback.error;
   }
+  if (error?.code === '23505' && options.isNew) return numberTaken();
   return error ? { error: error.message } : { id: inserted?.id };
 };
 
@@ -1418,20 +1545,13 @@ export const deleteBillingFromDb = async (idOrInvoiceNo: string): Promise<{ erro
     return {};
   }
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrInvoiceNo);
-  const query = supabase.from('office_billings').delete();
-  const { error } = isUuid ? await query.eq('id', idOrInvoiceNo) : await query.eq('invoice_number', idOrInvoiceNo);
-  return error ? { error: error.message } : {};
+  const query = supabase.from('office_billings').delete({ count: 'exact' });
+  const { error, count } = isUuid ? await query.eq('id', idOrInvoiceNo) : await query.eq('invoice_number', idOrInvoiceNo);
+  if (error) return { error: error.message };
+  return count === 0 ? { error: 'Nothing was deleted. Only administrators can delete invoices.' } : {};
 };
 
 // ---------------------------------------------------------------- GST returns
-
-const daysUntil = (iso: string): number => {
-  const [y, m, d] = iso.split('-').map(Number);
-  const due = new Date(y, (m || 1) - 1, d || 1);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return Math.round((due.getTime() - today.getTime()) / 86400000);
-};
 
 /** Recomputes days remaining and priority from the due date. */
 export const withGstPriority = (item: GSTComplianceItem, dueSoonDays = 2): GSTComplianceItem => {
@@ -1453,8 +1573,7 @@ export const fetchGstReturnsFromDb = async (): Promise<GSTComplianceItem[]> => {
         .range(from, to)
     );
     if (error) {
-      console.error('Load failed (gst_returns):', error?.message);
-      return [];
+      throw new Error(error?.message || 'Could not load GST returns.');
     }
     return data.map((r: any) =>
       withGstPriority({
@@ -1477,7 +1596,7 @@ export const fetchGstReturnsFromDb = async (): Promise<GSTComplianceItem[]> => {
     );
   } catch (err) {
     console.error('Fetch GST returns error:', err);
-    return [];
+    throw err;
   }
 };
 
@@ -1517,25 +1636,24 @@ export const fetchTicketsFromDb = async (): Promise<StaffTicket[]> => {
     );
 
     if (error) {
-      console.error('Load failed (shameer_crm_tickets_local):', error?.message);
-      return [];
+      throw new Error(error?.message || 'Could not load calls.');
     }
 
     const mapped: StaffTicket[] = data.map((row: any) => ({
       id: row.id,
       ticketNo: row.ticket_no,
-      clientId: row.client_id || 'client-havos',
-      clientName: row.client_name,
+      clientId: row.client_id || '',
+      clientName: row.client_name || '',
       tradeName: row.clients?.trade_name || row.client_name,
-      callerName: row.caller_name,
-      callerPhone: row.caller_phone,
+      callerName: row.caller_name || '',
+      callerPhone: row.caller_phone || '',
       callType: row.call_type || 'Inbound Phone Call',
-      subject: row.subject,
+      subject: row.subject || '',
       description: row.description || '',
       category: row.category,
       priority: row.priority,
       status: row.status as TicketStatus,
-      loggedByStaffId: row.logged_by_staff_id || 'staff-ameen',
+      loggedByStaffId: row.logged_by_staff_id || '',
       loggedAt: row.created_at ? new Date(row.created_at).toLocaleDateString('en-IN', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'Today',
       assignedStaffId: row.assigned_staff_id,
       assignedAt: row.assigned_at,
@@ -1543,27 +1661,28 @@ export const fetchTicketsFromDb = async (): Promise<StaffTicket[]> => {
       resolutionNotes: row.resolution_notes
     }));
 
-    localStorage.setItem('shameer_crm_tickets_local', JSON.stringify(mapped));
+    cache.setItem('shameer_crm_tickets_local', JSON.stringify(mapped));
     return mapped;
   } catch (err) {
     console.error('Fetch tickets error:', err);
-    return [];
+    throw err;
   }
 };
 
-export const saveTicketToDb = async (ticket: StaffTicket): Promise<{ success: boolean; id?: string; error?: string }> => {
+export const saveTicketToDb = async (ticket: StaffTicket): Promise<{ success: boolean; id?: string; ticketNo?: string; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_tickets_local');
+    const local = cache.getItem('shameer_crm_tickets_local');
     const existing: StaffTicket[] = local ? JSON.parse(local) : SAMPLE_TICKETS;
     const updated = [ticket, ...existing.filter(t => t.id !== ticket.id)];
-    localStorage.setItem('shameer_crm_tickets_local', JSON.stringify(updated));
+    cache.setItem('shameer_crm_tickets_local', JSON.stringify(updated));
 
     let persistedId: string | undefined = isUuid(ticket.id) ? ticket.id : undefined;
+    let ticketNo = ticket.ticketNo;
 
     if (isSupabaseConfigured()) {
       const clientUuid = isUuid(ticket.clientId) ? ticket.clientId : null;
-      const staffUuid = ticket.assignedStaffId ? ensureUuid(ticket.assignedStaffId, 'staff') : null;
-      const loggedByUuid = ensureUuid(ticket.loggedByStaffId, 'staff');
+      const staffUuid = staffIdOrNull(ticket.assignedStaffId);
+      const loggedByUuid = staffIdOrNull(ticket.loggedByStaffId);
 
       const dbPayload = {
         ticket_no: ticket.ticketNo,
@@ -1583,14 +1702,23 @@ export const saveTicketToDb = async (ticket: StaffTicket): Promise<{ success: bo
         updated_at: new Date().toISOString()
       };
 
-      const { data: inserted, error } = await supabase.from('tickets').insert([dbPayload]).select('id').single();
-      if (error) {
-        return { success: false, error: error.message };
+      for (let attempt = 0; ; attempt++) {
+        const { data: inserted, error } = await supabase
+          .from('tickets')
+          .upsert([withStoredId({ ...dbPayload, ticket_no: ticketNo }, ticket.id)], { onConflict: 'id' })
+          .select('id')
+          .single();
+        if (!error) {
+          persistedId = inserted?.id || persistedId;
+          break;
+        }
+        // Someone else logged a call with this number a moment ago: take the next one.
+        if (error.code !== '23505' || attempt >= 4) return { success: false, error: error.message };
+        ticketNo = await nextStoredNumber('tickets', 'ticket_no', 'TK-', 4);
       }
-      persistedId = inserted?.id || persistedId;
     }
 
-    return { success: true, id: persistedId };
+    return { success: true, id: persistedId, ticketNo };
   } catch (err: any) {
     return { success: false, error: err.message };
   }
@@ -1601,18 +1729,18 @@ export const updateTicketInDb = async (
   updates: Partial<StaffTicket>
 ): Promise<{ success: boolean; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_tickets_local');
+    const local = cache.getItem('shameer_crm_tickets_local');
     if (local) {
       const parsed: StaffTicket[] = JSON.parse(local);
       const updated = parsed.map(t => t.id === ticketId ? { ...t, ...updates } : t);
-      localStorage.setItem('shameer_crm_tickets_local', JSON.stringify(updated));
+      cache.setItem('shameer_crm_tickets_local', JSON.stringify(updated));
     }
 
     if (isSupabaseConfigured()) {
       if (!isUuid(ticketId)) return { success: false, error: NOT_SAVED_YET };
       const dbUpdates: Record<string, any> = { updated_at: new Date().toISOString() };
       if (updates.status) dbUpdates.status = updates.status;
-      if (updates.assignedStaffId) dbUpdates.assigned_staff_id = ensureUuid(updates.assignedStaffId, 'staff');
+      if (updates.assignedStaffId) dbUpdates.assigned_staff_id = staffIdOrNull(updates.assignedStaffId);
       if (updates.assignedAt) dbUpdates.assigned_at = new Date().toISOString();
       if (updates.resolvedAt) dbUpdates.resolved_at = new Date().toISOString();
       if (updates.resolutionNotes) dbUpdates.resolution_notes = updates.resolutionNotes;
@@ -1675,7 +1803,7 @@ export const fetchActivityLogsFromDb = async (): Promise<ActivityLog[]> => {
       category: row.category,
     }));
 
-    localStorage.setItem('shameer_crm_activity_logs_local', JSON.stringify(mapped.slice(0, 100)));
+    cache.setItem('shameer_crm_activity_logs_local', JSON.stringify(mapped.slice(0, 100)));
     return mapped;
   } catch (err) {
     console.error('Fetch activity logs error:', err);
@@ -1685,10 +1813,10 @@ export const fetchActivityLogsFromDb = async (): Promise<ActivityLog[]> => {
 
 export const saveActivityLogToDb = async (log: ActivityLog): Promise<{ success: boolean; error?: string }> => {
   try {
-    const local = localStorage.getItem('shameer_crm_activity_logs_local');
+    const local = cache.getItem('shameer_crm_activity_logs_local');
     const existing: ActivityLog[] = local ? JSON.parse(local) : SAMPLE_ACTIVITY_LOGS;
     const updated = [log, ...existing].slice(0, 100);
-    localStorage.setItem('shameer_crm_activity_logs_local', JSON.stringify(updated));
+    cache.setItem('shameer_crm_activity_logs_local', JSON.stringify(updated));
 
     if (isSupabaseConfigured()) {
       const dbPayload = {
@@ -1724,11 +1852,11 @@ export const pruneOldActivityLogsInDb = async (months = 6): Promise<{ deletedCou
   const cutoffIso = cutoff.toISOString();
 
   try {
-    const localRaw = localStorage.getItem('shameer_crm_activity_logs_local');
+    const localRaw = cache.getItem('shameer_crm_activity_logs_local');
     if (localRaw) {
       const existing: ActivityLog[] = JSON.parse(localRaw);
       const kept = existing.filter((l) => !l.rawTimestamp || l.rawTimestamp >= cutoffIso);
-      localStorage.setItem('shameer_crm_activity_logs_local', JSON.stringify(kept));
+      cache.setItem('shameer_crm_activity_logs_local', JSON.stringify(kept));
     }
   } catch {}
 
@@ -1837,7 +1965,8 @@ const mapMasterRecordToRow = (r: MasterDataRecord) => ({
   legal_constitution: r.legalConstitution || '',
   itr_type: r.itrType || '',
   username: r.username || '',
-  password: r.password || '',
+  // Sent only when one was typed or imported; the database moves it into the password vault.
+  ...(r.password ? { password: r.password } : {}),
   email: r.email || '',
   reference: r.reference || '',
   nature_of_service: r.natureOfService || '',
@@ -1854,7 +1983,6 @@ const mapRowToMasterRecord = (row: any): MasterDataRecord => ({
   legalConstitution: row.legal_constitution || '',
   itrType: row.itr_type || undefined,
   username: row.username || undefined,
-  password: row.password || undefined,
   email: row.email || undefined,
   reference: row.reference || undefined,
   natureOfService: row.nature_of_service || undefined,
@@ -1866,7 +1994,7 @@ const mapRowToMasterRecord = (row: any): MasterDataRecord => ({
 
 const readMasterLocal = (): MasterDataRecord[] => {
   try {
-    const raw = localStorage.getItem(MASTER_DATA_LOCAL_KEY);
+    const raw = cache.getItem(MASTER_DATA_LOCAL_KEY);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -1875,7 +2003,7 @@ const readMasterLocal = (): MasterDataRecord[] => {
 
 const writeMasterLocal = (records: MasterDataRecord[]) => {
   try {
-    localStorage.setItem(MASTER_DATA_LOCAL_KEY, JSON.stringify(records));
+    cache.setItem(MASTER_DATA_LOCAL_KEY, JSON.stringify(records));
   } catch {}
 };
 
@@ -1891,14 +2019,13 @@ export const fetchMasterDataFromDb = async (): Promise<MasterDataRecord[]> => {
         .range(from, to)
     );
     if (error) {
-      console.warn('Load master_data_records fallback to local:', error?.message);
-      return readMasterLocal();
+      throw new Error(error?.message || 'Could not load Master Data.');
     }
     const mapped = data.map(mapRowToMasterRecord);
-    writeMasterLocal(mapped);
     return mapped;
-  } catch {
-    return readMasterLocal();
+  } catch (err) {
+    console.error('Fetch Master Data error:', err);
+    throw err;
   }
 };
 
@@ -1923,17 +2050,33 @@ export const bulkSaveMasterDataToDb = async (records: MasterDataRecord[]): Promi
   writeMasterLocal(Array.from(map.values()));
 
   if (!isSupabaseConfigured()) return {};
-  const { error } = await supabase
-    .from('master_data_records')
-    .upsert(records.map(mapMasterRecordToRow), { onConflict: 'id' });
-  return error ? { error: error.message } : {};
+  // Rows with and without a password go separately: in one batch the missing ones would be blanked.
+  for (const group of [records.filter((r) => r.password), records.filter((r) => !r.password)]) {
+    if (group.length === 0) continue;
+    const { error } = await supabase.from('master_data_records').upsert(group.map(mapMasterRecordToRow), { onConflict: 'id' });
+    if (error) return { error: error.message };
+  }
+  return {};
 };
 
 export const deleteMasterDataRecordFromDb = async (id: string): Promise<{ error?: string }> => {
   writeMasterLocal(readMasterLocal().filter((x) => x.id !== id));
   if (!isSupabaseConfigured()) return {};
-  const { error } = await supabase.from('master_data_records').delete().eq('id', id);
-  return error ? { error: error.message } : {};
+  const { error, count } = await supabase.from('master_data_records').delete({ count: 'exact' }).eq('id', id);
+  if (error) return { error: error.message };
+  return count === 0 ? { error: 'Nothing was deleted. Only administrators can delete records.' } : {};
+};
+
+/** Clears data copies that older versions of the CRM left in this browser (they included passwords). */
+export const clearOldDataCopies = () => {
+  if (!isSupabaseConfigured()) return;
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('shameer_crm_') || ['sa_crm_debtors', 'sa_crm_billings', 'sa_crm_gst_returns'].includes(key)) localStorage.removeItem(key);
+    }
+  } catch {
+    /* storage unavailable */
+  }
 };
 
 /**

@@ -1,60 +1,47 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  ReceiptText,
-  Plus,
-  Search,
-  Cloud,
-  CloudUpload,
-  ExternalLink,
-  MessageSquare,
-  Printer,
-  Calendar,
-  FileCheck,
-  FileText,
-  Building2,
-  Check,
-  CheckCircle2,
-  AlertCircle,
-  Filter,
-  Users,
-  Trash2,
-  Radio,
-  FileCheck2,
-  FileX2,
-} from 'lucide-react';
+import { ExternalLink, Eye, MessageSquare, MoreHorizontal, Plus, Printer, ReceiptText, Trash2, Users } from 'lucide-react';
 import { Client, DebtorRecord, OfficeBillingEntry, MonthlyTask, ITRFiling } from '../types/crm';
-import { FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
+import { FIRM_ONEDRIVE_ROOT_URL, FirmProfileSettings } from '../services/firmConfigService';
 import {
   Badge,
   Button,
-  Card,
   ConfirmDialog,
   EmptyState,
   IconButton,
+  Menu,
   Metric,
   MetricGrid,
-  Modal,
   PageHeader,
   Pagination,
   SearchInput,
-  Segmented,
   Select,
   TableCard,
   Tabs,
-  Toolbar,
   cn,
   formatDate,
   formatINR,
 } from './ui';
-import { useResponsivePageSize } from '../hooks/useResponsivePageSize';
 import { cleanWhatsAppPhone, sendToGroup, sendToIndividual, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
 import { SelectRecipientModal } from './SelectRecipientModal';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
-import { currentMonthKey as istMonthKey, findDebtorForBilling, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf } from '../utils/debtors';
-import { currentFyRange } from '../utils/date';
+import { currentMonthKey as istMonthKey, findDebtorForBilling, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf, isDraftInvoice, monthLabel } from '../utils/debtors';
+import { currentFyRange, localIsoDate } from '../utils/date';
 import { exportBatchInvoicesPdf } from '../utils/invoicePdf';
-import { FirmProfileSettings } from '../services/firmConfigService';
-import { localIsoDate } from '../utils/date';
+import { isDone } from '../utils/work';
+import {
+  INVOICE_SERVICES,
+  InvoiceService,
+  MonthRange,
+  inRange,
+  invoiceCoversWork,
+  invoiceHasService,
+  invoiceMonthOf,
+  invoiceTotals,
+  lastMonths,
+  monthlySummary,
+  previousMonthKey,
+  yearToMonths,
+} from '../utils/invoiceStats';
 
 interface InvoicesManagerProps {
   billings: OfficeBillingEntry[];
@@ -73,11 +60,24 @@ interface InvoicesManagerProps {
     reference?: string,
     bankAccount?: string
   ) => void | Promise<void>;
-  onUpdateBilling?: (updated: OfficeBillingEntry) => void;
   onDeleteBilling?: (idOrInvoiceNo: string) => void;
   onBulkDeleteBillings?: (idsOrInvNos: string[]) => Promise<void> | void;
-  onBatchSyncOneDrive?: (ids: string[]) => void;
 }
+
+type PageTab = 'invoices' | 'months' | 'unbilled';
+type PayFilter = 'all' | 'due' | 'paid' | 'draft';
+const PAGE_SIZE = 50;
+
+const keyOf = (b: OfficeBillingEntry) => b.id || b.invoiceNumber || `${b.period}-${b.serialNo}-${b.clientName}`;
+const wordsOf = (q: string) => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+const lower = (s?: string) => (s || '').trim().toLowerCase();
+
+const payMatches = (b: OfficeBillingEntry, f: PayFilter): boolean => {
+  if (f === 'all') return true;
+  if (isDraftInvoice(b)) return f === 'draft';
+  if (f === 'draft') return false;
+  return f === 'due' ? invoiceBalanceDueOf(b) > 0 : invoiceBalanceDueOf(b) <= 0;
+};
 
 export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   billings,
@@ -90,369 +90,152 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   canEdit = true,
   onOpenInvoiceModal,
   onReceivePayment,
-  onUpdateBilling,
   onDeleteBilling,
   onBulkDeleteBillings,
-  onBatchSyncOneDrive,
 }) => {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'Billed' | 'Partially Paid' | 'Received' | 'Pending'>('all');
-  const [oneDriveFilter, setOneDriveFilter] = useState<'all' | 'synced' | 'unsynced'>('all');
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('all');
-  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
-  const [isExportingBatchPdf, setIsExportingBatchPdf] = useState(false);
-  const [invoiceToDelete, setInvoiceToDelete] = useState<OfficeBillingEntry | null>(null);
+  const thisMonth = istMonthKey();
+  const lastMonth = previousMonthKey(thisMonth);
+  const { fyStart, fyLabel } = currentFyRange();
+
+  const [tab, setTab] = useState<PageTab>('invoices');
+  const [when, setWhen] = useState<string>('this-month');
+  const [service, setService] = useState<InvoiceService | 'all'>('all');
+  const [pay, setPay] = useState<PayFilter>('all');
+  const [mode, setMode] = useState('all');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [toDelete, setToDelete] = useState<OfficeBillingEntry | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [paymentTarget, setPaymentTarget] = useState<OfficeBillingEntry | null>(null);
-  const [viewingOneDriveDoc, setViewingOneDriveDoc] = useState<{
-    entry: OfficeBillingEntry;
-    client?: Client;
-  } | null>(null);
-
-  // Radar View State
-  const [activeManagerTab, setActiveManagerTab] = useState<'register' | 'radar'>('register');
-  const [radarSearch, setRadarSearch] = useState('');
-  const [radarCategory, setRadarCategory] = useState<'all' | 'Monthly Compliance' | 'Quarterly' | 'Annual ITR'>('all');
-  const [radarStatus, setRadarStatus] = useState<'missed' | 'billed' | 'all'>('missed');
-
-  // Available periods from billings
-  const periods = useMemo(() => {
-    const set = new Set<string>();
-    billings.forEach((b) => {
-      if (b.period) set.add(b.period);
-    });
-    return Array.from(set).sort().reverse();
-  }, [billings]);
-
-  // Filtered billings
-  const filteredBillings = useMemo(() => {
-    const q = searchQuery.toLowerCase().trim();
-    return billings.filter((b) => {
-      if (statusFilter !== 'all' && b.billingStatus !== statusFilter) return false;
-      if (oneDriveFilter === 'synced' && !b.oneDriveSynced) return false;
-      if (oneDriveFilter === 'unsynced' && b.oneDriveSynced) return false;
-      if (selectedPeriod !== 'all' && b.period !== selectedPeriod) return false;
-
-      if (!q) return true;
-      return (
-        b.clientName.toLowerCase().includes(q) ||
-        (b.invoiceNumber && b.invoiceNumber.toLowerCase().includes(q)) ||
-        (b.natureOfService && b.natureOfService.toLowerCase().includes(q)) ||
-        (b.user && b.user.toLowerCase().includes(q))
-      );
-    });
-  }, [billings, searchQuery, statusFilter, oneDriveFilter, selectedPeriod]);
-
-  // Deterministic sorting so deleting an invoice never changes the relative order
-  const sortedBillings = useMemo(() => {
-    return [...filteredBillings].sort((a, b) => {
-      const dateA = a.date || '';
-      const dateB = b.date || '';
-      if (dateA !== dateB) return dateB.localeCompare(dateA);
-      const numA = parseInt((a.invoiceNumber || '').replace(/\D/g, '') || String(a.serialNo || 0), 10);
-      const numB = parseInt((b.invoiceNumber || '').replace(/\D/g, '') || String(b.serialNo || 0), 10);
-      return numB - numA;
-    });
-  }, [filteredBillings]);
-
-  const [page, setPage] = useState(1);
-  const pageSize = 50;
+  const [recipientPicker, setRecipientPicker] = useState<{ entry: OfficeBillingEntry; options: PhoneRecipientOption[]; msg: string } | null>(null);
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery, statusFilter, oneDriveFilter, selectedPeriod]);
+    setSelected([]);
+  }, [tab, when, service, pay, mode, query]);
 
-  const paginatedBillings = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return sortedBillings.slice(start, start + pageSize);
-  }, [sortedBillings, page, pageSize]);
+  const months = useMemo(() => Array.from(new Set(billings.map(invoiceMonthOf).filter(Boolean))).sort().reverse(), [billings]);
+  const modes = useMemo(() => Array.from(new Set(billings.map((b) => (b.paymentMode || '').trim()).filter(Boolean))).sort(), [billings]);
 
-  // Overall KPI metrics
-  const metrics = useMemo(() => {
-    const totalInvoiced = billings.reduce((sum, b) => sum + invoiceTotalOf(b), 0);
-    const totalReceived = billings.reduce(
-      (sum, b) => sum + Math.min(invoiceTotalOf(b), (Number(b.advanceReceived) || 0) + invoicePaidOf(b)),
-      0
-    );
-    const totalOutstanding = billings.reduce((sum, b) => sum + invoiceBalanceDueOf(b), 0);
+  const range = useMemo((): MonthRange | null => {
+    switch (when) {
+      case 'all':
+        return null;
+      case 'this-month':
+        return { from: thisMonth, to: thisMonth };
+      case 'last-month':
+        return { from: lastMonth, to: lastMonth };
+      case 'last-3':
+        return lastMonths(thisMonth, 3);
+      case 'this-year':
+        return yearToMonths(fyStart);
+      case 'last-year':
+        return yearToMonths(fyStart - 1);
+      default:
+        return { from: when, to: when };
+    }
+  }, [when, thisMonth, lastMonth, fyStart]);
 
-    const syncedCount = billings.filter((b) => b.oneDriveSynced).length;
-    const currentMonth = istMonthKey();
-    const thisMonthBilled = billings
-      .filter((b) => b.period === currentMonth || b.date?.startsWith(currentMonth))
-      .reduce((sum, b) => sum + invoiceTotalOf(b), 0);
+  const inPeriod = useMemo(() => {
+    const words = wordsOf(query);
+    return billings.filter((b) => {
+      if (!inRange(b, range) || !invoiceHasService(b, service)) return false;
+      if (mode !== 'all' && (b.paymentMode || '').trim() !== mode) return false;
+      const text = [b.clientName, b.invoiceNumber, b.natureOfService, b.user, b.paymentRef].join(' ').toLowerCase();
+      return words.every((w) => text.includes(w));
+    });
+  }, [billings, range, service, mode, query]);
 
-    return {
-      totalInvoiced,
-      totalReceived,
-      totalOutstanding,
-      thisMonthBilled,
-      syncedCount,
-      totalCount: billings.length,
-    };
-  }, [billings]);
+  const rows = useMemo(() => {
+    const no = (x: OfficeBillingEntry) => Number(/(\d+)$/.exec(x.invoiceNumber || '')?.[1] || x.serialNo || 0);
+    return inPeriod.filter((b) => payMatches(b, pay)).sort((a, b) => (b.date || '').localeCompare(a.date || '') || no(b) - no(a));
+  }, [inPeriod, pay]);
 
-  // Cross-Check Algorithm: Audit all completed compliance tasks and ITR filings against billings
-  const auditedReturns = useMemo(() => {
-    const list: {
-      id: string;
-      clientId: string;
-      clientName: string;
-      tradeName: string;
-      pan: string;
-      gstin: string;
-      entityType: string;
-      category: 'Monthly Compliance' | 'Quarterly' | 'Annual ITR';
-      serviceType: string;
-      period: string;
-      assignmentTitle?: string;
-      filedDateOrArn: string;
-      isBilled: boolean;
-      matchedInvoice?: OfficeBillingEntry;
-      estimatedFee: number;
-    }[] = [];
+  // The cards add up exactly the invoices the filters leave, so they always match the list.
+  const totals = useMemo(() => invoiceTotals(tab === 'months' ? inPeriod : rows), [tab, inPeriod, rows]);
+  const serviceFees = service === 'all' ? totals.fees : totals.byService.find((s) => s.service === service)?.fees || 0;
+  const summaryService: InvoiceService = service === 'all' ? 'GST' : service;
+  const monthRows = useMemo(() => monthlySummary(inPeriod, summaryService), [inPeriod, summaryService]);
 
-    const isMatch = (b: OfficeBillingEntry, cName: string, tName: string, service: string, period: string) => {
-      const bn = (b.clientName || '').trim().toLowerCase();
-      const cn = cName.trim().toLowerCase();
-      const tn = tName.trim().toLowerCase();
-      const clientMatched = bn === cn || bn === tn || (cn && bn.includes(cn)) || (tn && bn.includes(tn));
-      if (!clientMatched) return false;
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const chosen = rows.filter((b) => selected.includes(keyOf(b)));
+  const allOnPage = pageRows.length > 0 && pageRows.every((b) => selected.includes(keyOf(b)));
 
-      const desc = (b.natureOfService || '').toLowerCase();
-      const srv = service.toLowerCase();
-      const fMonth = (b.filingMonth || '').toLowerCase();
-      const p = period.toLowerCase();
+  const clientOf = (b: OfficeBillingEntry) => {
+    const n = lower(b.clientName);
+    return clients.find((c) => (b.clientId ? c.id === b.clientId : lower(c.tradeName) === n || lower(c.name) === n));
+  };
 
-      const periodMatched = Boolean(fMonth && p && (fMonth === p || p.includes(fMonth) || fMonth.includes(p)));
-      const descMatched = desc.includes(srv) || (srv.includes('gstr') && desc.includes('gst')) || (srv.includes('itr') && desc.includes('tax'));
-      return periodMatched || descMatched;
-    };
-
-    // 1. Monthly tasks
-    (monthlyTasks || []).forEach((t) => {
-      if (t.status === 'Filed' || t.status === 'Completed') {
-        const client = clients.find((c) => c.id === t.clientId || c.tradeName.toLowerCase() === t.tradeName.toLowerCase());
-        const service = t.filingType;
-        const matched = billings.find((b) => isMatch(b, t.clientName, t.tradeName, service, t.period) || (t.invoiceNumber && b.invoiceNumber === t.invoiceNumber));
-        list.push({
+  // ------------------------------------------------------------- finished work without an invoice
+  const unbilled = useMemo(() => {
+    const work = [
+      ...[...monthlyTasks, ...quarterlyTasks]
+        .filter((t) => isDone(t.status))
+        .map((t) => ({
           id: t.id,
           clientId: t.clientId,
-          clientName: t.clientName,
-          tradeName: t.tradeName || t.clientName,
-          pan: client?.pan || '',
-          gstin: client?.gstin || t.gstin || '',
-          entityType: client?.entityType || 'Client',
-          category: 'Monthly Compliance',
-          serviceType: service,
+          name: t.tradeName || t.clientName,
+          what: t.filingType,
           period: t.period,
-          filedDateOrArn: t.arnNumber || 'Filed',
-          isBilled: Boolean(matched || t.isBilled),
-          matchedInvoice: matched,
-          estimatedFee: t.estimatedFee || client?.monthlyAuditFee || 3000,
-        });
-      }
-    });
-
-    // 2. Quarterly tasks
-    (quarterlyTasks || []).forEach((t) => {
-      if (t.status === 'Filed' || t.status === 'Completed') {
-        const client = clients.find((c) => c.id === t.clientId || c.tradeName.toLowerCase() === t.tradeName.toLowerCase());
-        const service = t.filingType || t.assignmentTitle || 'Quarterly Filing';
-        const matched = billings.find((b) => isMatch(b, t.clientName, t.tradeName, service, t.period) || (t.invoiceNumber && b.invoiceNumber === t.invoiceNumber));
-        list.push({
-          id: t.id,
-          clientId: t.clientId,
-          clientName: t.clientName,
-          tradeName: t.tradeName || t.clientName,
-          pan: client?.pan || '',
-          gstin: client?.gstin || t.gstin || '',
-          entityType: client?.entityType || 'Client',
-          category: 'Quarterly',
-          serviceType: service,
-          period: t.period,
-          assignmentTitle: t.assignmentTitle,
-          filedDateOrArn: t.arnNumber || 'Filed',
-          isBilled: Boolean(matched || t.isBilled),
-          matchedInvoice: matched,
-          estimatedFee: t.estimatedFee || client?.monthlyAuditFee || 5000,
-        });
-      }
-    });
-
-    // 3. ITR filings
-    (itrFilings || []).forEach((i) => {
-      if (i.status === 'Filed & e-Verified' || (i.status as string) === 'Completed' || (i.status as string) === 'Filed') {
-        const client = clients.find((c) => c.id === i.clientId || c.tradeName.toLowerCase() === i.clientName.toLowerCase());
-        const service = i.itrForm || 'Income Tax Return';
-        const period = i.assessmentYear || currentFyRange().prevAyLabel;
-        const matched = billings.find((b) => isMatch(b, i.clientName, i.clientName, service, period) || (i.invoiceNumber && b.invoiceNumber === i.invoiceNumber));
-        list.push({
+          reference: t.arnNumber || '',
+          fee: t.estimatedFee || 0,
+          isBilled: t.isBilled,
+          invoiceNumber: t.invoiceNumber,
+        })),
+      ...itrFilings
+        .filter((i) => isDone(i.status))
+        .map((i) => ({
           id: i.id,
           clientId: i.clientId,
-          clientName: i.clientName,
-          tradeName: client?.tradeName || i.clientName,
-          pan: i.pan || client?.pan || '',
-          gstin: client?.gstin || '',
-          entityType: i.entityType || client?.entityType || 'Individual',
-          category: 'Annual ITR',
-          serviceType: service,
-          period,
-          filedDateOrArn: i.acknowledgmentNo || 'Filed & e-Verified',
-          isBilled: Boolean(matched || i.isBilled),
-          matchedInvoice: matched,
-          estimatedFee: i.estimatedFee || client?.monthlyAuditFee || 4500,
-        });
-      }
-    });
-
-    return list;
-  }, [monthlyTasks, quarterlyTasks, itrFilings, billings, clients]);
-
-  // Radar KPIs
-  const radarKPIs = useMemo(() => {
-    const totalAudited = auditedReturns.length;
-    const billedReturns = auditedReturns.filter((r) => r.isBilled).length;
-    const missedReturns = auditedReturns.filter((r) => !r.isBilled);
-    const unbilledCount = missedReturns.length;
-    const unbilledPotential = missedReturns.reduce((sum, r) => sum + r.estimatedFee, 0);
-
-    return {
-      totalAudited,
-      billedReturns,
-      unbilledCount,
-      unbilledPotential,
-    };
-  }, [auditedReturns]);
-
-  // Filtered Radar Returns
-  const filteredRadarReturns = useMemo(() => {
-    const q = radarSearch.toLowerCase().trim();
-    return auditedReturns.filter((r) => {
-      if (radarCategory !== 'all' && r.category !== radarCategory) return false;
-      if (radarStatus === 'missed' && r.isBilled) return false;
-      if (radarStatus === 'billed' && !r.isBilled) return false;
-
-      if (!q) return true;
-      return (
-        r.clientName.toLowerCase().includes(q) ||
-        r.tradeName.toLowerCase().includes(q) ||
-        r.gstin.toLowerCase().includes(q) ||
-        r.pan.toLowerCase().includes(q) ||
-        r.serviceType.toLowerCase().includes(q) ||
-        r.period.toLowerCase().includes(q) ||
-        r.filedDateOrArn.toLowerCase().includes(q)
+          name: i.clientName,
+          what: i.itrForm as string,
+          period: i.financialYear || i.assessmentYear,
+          reference: i.acknowledgmentNo || '',
+          fee: i.estimatedFee || 0,
+          isBilled: i.isBilled,
+          invoiceNumber: i.invoiceNumber,
+        })),
+    ];
+    const billed = (w: (typeof work)[number]) =>
+      w.isBilled ||
+      billings.some(
+        (b) =>
+          (w.invoiceNumber && b.invoiceNumber === w.invoiceNumber) ||
+          invoiceCoversWork(b, { clientId: w.clientId, name: w.name, service: w.what, period: w.period })
       );
-    });
-  }, [auditedReturns, radarCategory, radarStatus, radarSearch]);
+    return work.filter((w) => !billed(w)).sort((a, b) => a.name.localeCompare(b.name) || a.what.localeCompare(b.what));
+  }, [monthlyTasks, quarterlyTasks, itrFilings, billings]);
 
-  const handleGenerateInvoiceForReturn = (item: {
-    clientId: string;
-    clientName: string;
-    tradeName: string;
-    serviceType: string;
-    period: string;
-    assignmentTitle?: string;
-    estimatedFee: number;
-  }) => {
-    const matchedClient = clients.find(
-      (c) =>
-        c.id === item.clientId ||
-        c.tradeName.toLowerCase() === item.clientName.toLowerCase() ||
-        c.name.toLowerCase() === item.clientName.toLowerCase()
-    );
+  const unbilledRows = useMemo(() => {
+    const words = wordsOf(query);
+    return unbilled.filter((u) => words.every((w) => `${u.name} ${u.what} ${u.period} ${u.reference}`.toLowerCase().includes(w)));
+  }, [unbilled, query]);
+  const unbilledPages = Math.max(1, Math.ceil(unbilledRows.length / PAGE_SIZE));
+  const unbilledPage = Math.min(page, unbilledPages);
 
-    const fee = item.estimatedFee || matchedClient?.monthlyAuditFee || 3000;
-    const desc = item.assignmentTitle
-      ? `${item.assignmentTitle} — ${item.period}`
-      : `${item.serviceType} Filing — ${item.period}`;
-
-    const prefill: OfficeBillingEntry = {
+  const billWork = (u: (typeof unbilled)[number]) => {
+    const client = clients.find((c) => c.id === u.clientId) || clients.find((c) => lower(c.tradeName) === lower(u.name));
+    const fee = u.fee || client?.monthlyAuditFee || 0;
+    const description = `${u.what} — ${u.period}`;
+    onOpenInvoiceModal(client || null, {
       serialNo: 0,
       date: localIsoDate(),
-      clientName: matchedClient?.tradeName || item.clientName,
-      natureOfService: desc,
-      filingMonth: item.period,
-      period: /^\d{4}-\d{2}/.test(item.period) ? item.period.slice(0, 7) : istMonthKey(),
+      clientName: client?.tradeName || u.name,
+      natureOfService: description,
+      filingMonth: u.period,
+      period: thisMonth,
       professionalIncome: fee,
       oopExpenses: 0,
       billingStatus: 'Billed',
-      user: 'Staff',
-      lineItems: [
-        {
-          id: `srv-${Date.now()}`,
-          description: desc,
-          amount: fee,
-          sacCode: '998231',
-          itemType: 'service',
-        },
-      ],
-    };
-
-    onOpenInvoiceModal(matchedClient || null, prefill);
+      user: '',
+      lineItems: [{ id: `srv-${Date.now()}`, description, amount: fee, sacCode: '998231', itemType: 'service' }],
+    });
   };
-
-  // Simulated single OneDrive sync
-  const handleStoreInOneDrive = (entry: OfficeBillingEntry) => {
-    const matchedClient = clients.find(
-      (c) => c.tradeName.toLowerCase() === entry.clientName.toLowerCase()
-    );
-    const clientFolder =
-      matchedClient?.oneDriveFolderUrl ||
-      FIRM_ONEDRIVE_ROOT_URL;
-    const cleanInv = (entry.invoiceNumber || `SA-${entry.serialNo}`).replace(/[^a-zA-Z0-9-]/g, '_');
-    const docUrl = `${clientFolder}/Invoices/INV-${cleanInv}.pdf`;
-
-    const updated: OfficeBillingEntry = {
-      ...entry,
-      oneDriveSynced: true,
-      oneDriveUrl: docUrl,
-      oneDriveSyncedAt: new Date().toISOString(),
-    };
-
-    onUpdateBilling?.(updated);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('app-toast', {
-          detail: {
-            message: `Invoice ${entry.invoiceNumber || entry.serialNo} archived to SharePoint: /Clients/${entry.clientName}/Invoices/INV-${cleanInv}.pdf`,
-          },
-        })
-      );
-    }
-  };
-
-  // Simulated batch sync to OneDrive
-  const handleBatchSyncOneDrive = () => {
-    const unsynced = billings.filter((b) => !b.oneDriveSynced);
-    if (unsynced.length === 0) {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('app-toast', {
-            detail: { message: 'All invoices are already backed up to OneDrive' },
-          })
-        );
-      }
-      return;
-    }
-
-    unsynced.forEach((b) => handleStoreInOneDrive(b));
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('app-toast', {
-          detail: {
-            message: `Backed up ${unsynced.length} invoices to client SharePoint document repositories`,
-          },
-        })
-      );
-    }
-  };
-
-  const [recipientPickerTarget, setRecipientPickerTarget] = useState<{
-    entry: OfficeBillingEntry;
-    options: PhoneRecipientOption[];
-    msg: string;
-  } | null>(null);
 
   // Quick WhatsApp share from billing record
   const handleWhatsApp = (entry: OfficeBillingEntry, forceGroup = false) => {
@@ -508,7 +291,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
 
     const options = getClientPhoneOptions(matchedClient);
     if (options.length > 1) {
-      setRecipientPickerTarget({ entry, options, msg });
+      setRecipientPicker({ entry, options, msg });
     } else if (options.length === 1) {
       sendToIndividual(options[0].phone, msg);
     } else if (matchedClient?.phone && cleanWhatsAppPhone(matchedClient.phone)) {
@@ -518,670 +301,426 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
     }
   };
 
+  const whenLabel = !range
+    ? 'any month'
+    : when === 'this-year'
+    ? fyLabel
+    : range.from === range.to
+    ? monthLabel(range.from)
+    : `${monthLabel(range.from, true)} to ${monthLabel(range.to, true)}`;
+  const filtered = service !== 'all' || (tab === 'invoices' && pay !== 'all') || mode !== 'all' || query.trim() !== '';
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         section="invoices"
-        title="Invoices & Billing"
-        description="Office tax invoices, client billing history, and compliance billing radar."
+        title="Invoices"
+        description="Fees billed, expenses paid for clients and money received"
         actions={
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              icon={CloudUpload}
-              onClick={() => window.open(FIRM_ONEDRIVE_ROOT_URL, '_blank', 'noopener,noreferrer')}
-              title="Open firm OneDrive folder in a new tab"
-            >
-              Open OneDrive
+          canEdit && (
+            <Button variant="primary" icon={Plus} onClick={() => onOpenInvoiceModal(null)}>
+              New Invoice
             </Button>
-
-            {canEdit && (
-              <Button
-                variant="primary"
-                icon={Plus}
-                onClick={() => onOpenInvoiceModal(null)}
-              >
-                Generate Invoice
-              </Button>
-            )}
-          </div>
+          )
         }
       />
 
-      {/* Main Tab Navigation */}
-      <div className="border-b border-line pb-px">
-        <Tabs
-          value={activeManagerTab}
-          onChange={(v) => setActiveManagerTab(v as any)}
-          options={[
-            { value: 'register', label: 'Invoices Register', count: billings.length },
-            {
-              value: 'radar',
-              label: 'Missed Invoices Radar',
-              count: radarKPIs.unbilledCount,
-            },
-          ]}
-        />
-      </div>
+      {tab !== 'unbilled' && (
+        <MetricGrid className="grid-cols-2 lg:grid-cols-5">
+          <Metric
+            label="Total billed"
+            value={formatINR(totals.billed)}
+            hint={`${totals.count} ${totals.count === 1 ? 'invoice' : 'invoices'}${totals.drafts ? ` · ${totals.drafts} draft` : ''}`}
+          />
+          <Metric
+            label={service === 'all' ? 'Professional fees' : `${service} fees`}
+            value={formatINR(serviceFees)}
+            hint={
+              service === 'all'
+                ? totals.byService.slice(0, 2).map((s) => `${s.service} ${formatINR(s.fees)}`).join(' · ') || 'No fees'
+                : `of ${formatINR(totals.fees)} on these invoices`
+            }
+          />
+          <Metric label="Out-of-pocket expenses" value={formatINR(totals.expenses)} hint="Paid for clients, billed back" />
+          <Metric
+            label="Collected"
+            value={formatINR(totals.collected)}
+            hint={totals.billed > 0 ? `${Math.round((totals.collected / totals.billed) * 100)}% of billed` : 'Nothing billed'}
+          />
+          <Metric label="Still to collect" value={formatINR(totals.outstanding)} hint="On these invoices" />
+        </MetricGrid>
+      )}
 
-      {activeManagerTab === 'register' ? (
-        <>
-          {/* KPI Metrics */}
-          <MetricGrid className="grid-cols-2 lg:grid-cols-4">
-            <Metric
-              label="Total Invoiced"
-              value={formatINR(metrics.totalInvoiced)}
-              hint={`${billings.length} total entries generated`}
-            />
-            <Metric
-              label="This Month"
-              value={formatINR(metrics.thisMonthBilled)}
-              hint="Billed in current period"
-            />
-            <Metric
-              label="Settled"
-              value={formatINR(metrics.totalReceived)}
-              tone="success"
-              hint={metrics.totalOutstanding > 0 ? `${formatINR(metrics.totalOutstanding)} invoice due` : 'All invoices settled'}
-            />
-            <Metric
-              label="OneDrive Archive"
-              value={`${metrics.syncedCount} / ${metrics.totalCount}`}
-              hint="Stored in client cloud folders"
-              tone={metrics.syncedCount === metrics.totalCount && metrics.totalCount > 0 ? 'success' : undefined}
-            />
-          </MetricGrid>
-
-      {/* Invoices Table Card */}
       <TableCard
         toolbar={
           <>
-          <Toolbar className="justify-between flex-wrap gap-2.5">
-            <div className="flex items-center gap-2.5 flex-1 min-w-[240px]">
-              <SearchInput
-                placeholder="Search invoice no, client, service or staff…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                wrapperClassName="w-full sm:w-72"
-                className="h-8 text-xs"
-              />
-
-              <Segmented
-                size="sm"
-                value={statusFilter}
-                onChange={(val) => setStatusFilter(val as any)}
+            <div className="px-3 pt-1 border-b border-line">
+              <Tabs
+                className="border-b-0"
+                value={tab}
+                onChange={setTab}
                 options={[
-                  { value: 'all', label: 'All' },
-                  { value: 'Billed', label: 'Billed' },
-                  { value: 'Partially Paid', label: 'Partial' },
-                  { value: 'Received', label: 'Received' },
-                  { value: 'Pending', label: 'Pending' },
+                  { value: 'invoices' as PageTab, label: 'Invoices', count: rows.length },
+                  { value: 'months' as PageTab, label: 'Month by month' },
+                  { value: 'unbilled' as PageTab, label: 'Not billed yet', count: unbilled.length },
                 ]}
               />
             </div>
-
-            <div className="flex items-center gap-2">
-              {periods.length > 0 && (
-                <Select
-                  value={selectedPeriod}
-                  onChange={(e) => setSelectedPeriod(e.target.value)}
-                  className="h-8 text-xs w-auto font-mono"
-                >
-                  <option value="all">All Months</option>
-                  {periods.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </Select>
+            <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 border-b border-line">
+              {tab !== 'unbilled' && (
+                <>
+                  <Select aria-label="Period" value={when} onChange={(e) => setWhen(e.target.value)} className="w-auto">
+                    <option value="this-month">This month ({monthLabel(thisMonth, true)})</option>
+                    <option value="last-month">Last month ({monthLabel(lastMonth, true)})</option>
+                    <option value="last-3">Last 3 months</option>
+                    <option value="this-year">This financial year</option>
+                    <option value="last-year">Last financial year</option>
+                    <option value="all">All months</option>
+                    {months.length > 0 && (
+                      <optgroup label="One month">
+                        {months.map((m) => (
+                          <option key={m} value={m}>
+                            {monthLabel(m)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </Select>
+                  <Select aria-label="Service" value={service} onChange={(e) => setService(e.target.value as InvoiceService | 'all')} className="w-auto">
+                    <option value="all">All services</option>
+                    {INVOICE_SERVICES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </Select>
+                  {tab === 'invoices' && (
+                    <Select aria-label="Payment" value={pay} onChange={(e) => setPay(e.target.value as PayFilter)} className="w-auto">
+                      <option value="all">Paid and unpaid</option>
+                      <option value="due">Payment due</option>
+                      <option value="paid">Fully paid</option>
+                      <option value="draft">Drafts</option>
+                    </Select>
+                  )}
+                  {modes.length > 0 && (
+                    <Select aria-label="Payment mode" value={mode} onChange={(e) => setMode(e.target.value)} className="w-auto">
+                      <option value="all">Any payment mode</option>
+                      {modes.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </>
               )}
-
-              <Select
-                value={oneDriveFilter}
-                onChange={(e) => setOneDriveFilter(e.target.value as any)}
-                className="h-8 text-xs w-auto"
-              >
-                <option value="all">All Storage</option>
-                <option value="synced">OneDrive Synced</option>
-                <option value="unsynced">Unsynced</option>
-              </Select>
-            </div>
-          </Toolbar>
-          {selectedInvoiceIds.length > 0 && (
-            <div className="flex items-center justify-between gap-3 px-3 h-10 bg-subtle border-b border-line text-xs animate-fade-in">
-              <span className="font-medium text-fg num">{selectedInvoiceIds.length} selected</span>
-              <div className="flex items-center gap-2">
+              {filtered && (
                 <Button
                   size="sm"
-                  variant="primary"
-                  icon={Printer}
-                  disabled={isExportingBatchPdf}
-                  onClick={async () => {
-                    const chosen = sortedBillings.filter((b, i) => selectedInvoiceIds.includes(b.id || `${b.period}-${b.serialNo}-${i}`));
-                    if (chosen.length === 0) return;
-                    setIsExportingBatchPdf(true);
-                    try {
-                      await exportBatchInvoicesPdf(chosen, clients, debtors, firmProfile);
-                    } finally {
-                      setIsExportingBatchPdf(false);
-                    }
+                  variant="ghost"
+                  onClick={() => {
+                    setService('all');
+                    setPay('all');
+                    setMode('all');
+                    setQuery('');
                   }}
                 >
-                  {isExportingBatchPdf ? 'Generating PDF…' : `Export PDF (${selectedInvoiceIds.length})`}
+                  Clear Filters
                 </Button>
-                {(onBulkDeleteBillings || onDeleteBilling) && (
+              )}
+              <SearchInput
+                placeholder={tab === 'unbilled' ? 'Search client or return…' : 'Search client, number or work…'}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                wrapperClassName="w-full sm:w-64 sm:ml-auto"
+              />
+            </div>
+            {tab === 'invoices' && chosen.length > 0 && (
+              <div className="flex items-center justify-between gap-3 px-3 h-10 bg-subtle border-b border-line text-sm">
+                <span className="font-medium text-fg num">{chosen.length} selected</span>
+                <div className="flex items-center gap-2">
                   <Button
                     size="sm"
-                    variant="danger"
-                    icon={Trash2}
-                    onClick={() => setConfirmBulkDelete(true)}
+                    icon={Printer}
+                    disabled={exporting}
+                    onClick={async () => {
+                      setExporting(true);
+                      try {
+                        await exportBatchInvoicesPdf(chosen, clients, debtors, firmProfile);
+                      } finally {
+                        setExporting(false);
+                      }
+                    }}
                   >
-                    Delete ({selectedInvoiceIds.length})
+                    {exporting ? 'Making PDF…' : 'Export PDF'}
                   </Button>
-                )}
-                <Button size="sm" variant="ghost" onClick={() => setSelectedInvoiceIds([])}>
-                  Clear
-                </Button>
+                  {onBulkDeleteBillings && (
+                    <Button size="sm" variant="danger" icon={Trash2} onClick={() => setConfirmBulkDelete(true)}>
+                      Delete
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" onClick={() => setSelected([])}>
+                    Clear
+                  </Button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
           </>
         }
         footer={
-          sortedBillings.length > 0 ? (
-            <Pagination
-              page={page}
-              totalPages={Math.max(1, Math.ceil(sortedBillings.length / pageSize))}
-              totalItems={sortedBillings.length}
-              pageSize={pageSize}
-              onChange={setPage}
-              noun="invoices"
-            />
+          tab === 'invoices' && rows.length > 0 ? (
+            <Pagination page={currentPage} totalPages={totalPages} totalItems={rows.length} pageSize={PAGE_SIZE} onChange={setPage} noun={rows.length === 1 ? 'invoice' : 'invoices'} />
+          ) : tab === 'unbilled' && unbilledRows.length > 0 ? (
+            <Pagination page={unbilledPage} totalPages={unbilledPages} totalItems={unbilledRows.length} pageSize={PAGE_SIZE} onChange={setPage} noun={unbilledRows.length === 1 ? 'return' : 'returns'} />
           ) : undefined
         }
       >
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th className="w-10 !pr-0">
-                <input
-                  type="checkbox"
-                  aria-label="Select all invoices"
-                  checked={
-                    paginatedBillings.length > 0 &&
-                    paginatedBillings.every((b, idx) =>
-                      selectedInvoiceIds.includes(b.id || `${b.period}-${b.serialNo}-${(page - 1) * pageSize + idx}`)
-                    )
-                  }
-                  onChange={() => {
-                    const pageKeys = paginatedBillings.map((b, idx) => b.id || `${b.period}-${b.serialNo}-${(page - 1) * pageSize + idx}`);
-                    const allSelected = pageKeys.length > 0 && pageKeys.every((k) => selectedInvoiceIds.includes(k));
-                    if (allSelected) {
-                      setSelectedInvoiceIds((prev) => prev.filter((id) => !pageKeys.includes(id)));
-                    } else {
-                      setSelectedInvoiceIds((prev) => Array.from(new Set([...prev, ...pageKeys])));
-                    }
-                  }}
-                  className="h-3.5 w-3.5 cursor-pointer align-middle"
-                />
-              </th>
-              <th className="w-10 text-right">#</th>
-              <th>Invoice No</th>
-              <th>Date</th>
-              <th>Client</th>
-              <th>Service Particulars</th>
-              <th className="text-right">Fees</th>
-              <th className="text-right">OOP</th>
-              <th className="text-right">Total</th>
-              <th>Status</th>
-              <th>OneDrive Storage</th>
-              <th className="text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredBillings.length === 0 ? (
-              <tr>
-                <td colSpan={11} className="!h-auto py-10">
-                  <EmptyState
-                    icon={ReceiptText}
-                    title="No invoices found"
-                    description={
-                      searchQuery
-                        ? 'No generated invoices matched your search filter.'
-                        : 'Generate an invoice for client professional fees or out-of-pocket expenses.'
-                    }
-                    action={
-                      canEdit && (
-                        <Button
-                          variant="primary"
-                          icon={Plus}
-                          onClick={() => onOpenInvoiceModal(null)}
-                        >
-                          Generate Invoice
-                        </Button>
-                      )
-                    }
-                  />
-                </td>
-              </tr>
-            ) : (
-              paginatedBillings.map((b, idx) => {
-                const rowKey = b.id || `${b.period}-${b.serialNo}-${(page - 1) * pageSize + idx}`;
-                const rowNum = (page - 1) * pageSize + idx + 1;
-                const carried = Math.max(0, Number(b.previousOutstanding) || 0);
-                const invoiceAmt = invoiceTotalOf(b);
-                const total = invoiceAmt + carried;
-                const balanceDue = invoiceBalanceDueOf(b);
-                const matchedClient = clients.find(
-                  (c) =>
-                    (b.clientId && c.id === b.clientId) ||
-                    c.tradeName.toLowerCase() === b.clientName.toLowerCase() ||
-                    c.name.toLowerCase() === b.clientName.toLowerCase()
-                );
-                const matchedDebtor = findDebtorForBilling(debtors, clients, {
-                  debtorId: b.debtorId,
-                  clientId: b.clientId || matchedClient?.id,
-                  clientName: b.clientName,
-                });
-
-                return (
-                  <tr key={rowKey}>
-                    <td className="!pr-0">
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${b.clientName}`}
-                        checked={selectedInvoiceIds.includes(rowKey)}
-                        onChange={() =>
-                          setSelectedInvoiceIds((prev) =>
-                            prev.includes(rowKey) ? prev.filter((id) => id !== rowKey) : [...prev, rowKey]
-                          )
-                        }
-                        className="h-3.5 w-3.5 cursor-pointer align-middle"
-                      />
-                    </td>
-                    <td className="num text-right text-fg-faint text-xs">{rowNum}</td>
-                    <td>
-                      <span className="font-mono text-xs font-semibold text-fg">
-                        {b.invoiceNumber || `SA/${String(b.serialNo || rowNum).padStart(4, '0')}`}
-                      </span>
-                    </td>
-                    <td className="num text-fg-muted whitespace-nowrap text-xs">
-                      {b.date ? formatDate(b.date) : '—'}
-                    </td>
-                    <td>
-                      <div className="font-medium text-fg text-sm">{b.clientName}</div>
-                      {matchedClient?.gstin && (
-                        <div className="text-2xs font-mono text-fg-subtle">{matchedClient.gstin}</div>
-                      )}
-                    </td>
-                    <td className="text-fg-muted text-xs max-w-xs truncate">
-                      {b.natureOfService || 'Professional fees'}
-                    </td>
-                    <td className="num text-right text-fg whitespace-nowrap text-xs font-mono">
-                      {formatINR(b.professionalIncome)}
-                    </td>
-                    <td className="num text-right text-fg-muted whitespace-nowrap text-xs font-mono">
-                      {b.oopExpenses ? formatINR(b.oopExpenses) : '—'}
-                    </td>
-                    <td className="num text-right whitespace-nowrap text-xs font-mono">
-                      <div className="font-semibold text-fg">{formatINR(total)}</div>
-                      {carried > 0 && (
-                        <div className="text-xs text-fg-subtle">incl. {formatINR(carried)} outstanding</div>
-                      )}
-                      {balanceDue > 0 && balanceDue < invoiceAmt && (
-                        <div className="text-2xs text-warning">Due {formatINR(balanceDue)}</div>
-                      )}
-                    </td>
-                    <td>
-                      <Badge
-                        tone={
-                          b.billingStatus === 'Received'
-                            ? 'success'
-                            : b.billingStatus === 'Partially Paid' || b.billingStatus === 'Pending'
-                            ? 'warning'
-                            : 'neutral'
-                        }
-                        dot
-                      >
-                        {b.billingStatus || 'Billed'}
-                      </Badge>
-                    </td>
-
-                    {/* OneDrive Cloud Column */}
-                    <td>
-                      {b.oneDriveSynced ? (
-                        <button
-                          type="button"
-                          onClick={() => setViewingOneDriveDoc({ entry: b, client: matchedClient })}
-                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-2xs font-medium text-accent bg-accent/10 hover:bg-accent/15 transition-colors border border-accent/20"
-                          title="View OneDrive document details"
-                        >
-                          <Cloud className="w-3 h-3 shrink-0" />
-                          <span>OneDrive .pdf</span>
-                          <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+        {tab === 'invoices' &&
+          (rows.length === 0 ? (
+            <EmptyState
+              icon={ReceiptText}
+              title={filtered ? 'No invoices match these filters' : `No invoices for ${whenLabel}`}
+              description={filtered ? 'Clear a filter or choose another period.' : 'Create one, or choose another period.'}
+              action={
+                when !== 'all' ? (
+                  <Button onClick={() => setWhen('all')}>Show All Months</Button>
+                ) : canEdit ? (
+                  <Button variant="primary" icon={Plus} onClick={() => onOpenInvoiceModal(null)}>
+                    New Invoice
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th className="w-10 !pr-0">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all invoices on this page"
+                      checked={allOnPage}
+                      onChange={() => {
+                        const keys = pageRows.map(keyOf);
+                        setSelected((prev) => (allOnPage ? prev.filter((k) => !keys.includes(k)) : Array.from(new Set([...prev, ...keys]))));
+                      }}
+                      className="h-3.5 w-3.5 cursor-pointer align-middle"
+                    />
+                  </th>
+                  <th>Invoice</th>
+                  <th>Date</th>
+                  <th>Client</th>
+                  <th>Work</th>
+                  <th className="text-right">Fees</th>
+                  <th className="text-right">Expenses</th>
+                  <th className="text-right">Total</th>
+                  <th className="text-right">Due</th>
+                  <th>Status</th>
+                  <th className="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.map((b) => {
+                  const key = keyOf(b);
+                  const client = clientOf(b);
+                  const draft = isDraftInvoice(b);
+                  const due = draft ? 0 : invoiceBalanceDueOf(b);
+                  const carried = Math.max(0, Number(b.previousOutstanding) || 0);
+                  const open = () =>
+                    onOpenInvoiceModal(
+                      client || findDebtorForBilling(debtors, clients, { debtorId: b.debtorId, clientId: b.clientId, clientName: b.clientName }) || ({ tradeName: b.clientName } as any),
+                      b
+                    );
+                  return (
+                    <tr key={key}>
+                      <td className="!pr-0">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select invoice for ${b.clientName}`}
+                          checked={selected.includes(key)}
+                          onChange={() => setSelected((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]))}
+                          className="h-3.5 w-3.5 cursor-pointer align-middle"
+                        />
+                      </td>
+                      <td className="ident whitespace-nowrap">
+                        <button type="button" onClick={open} className="font-medium text-fg hover:text-accent">
+                          {b.invoiceNumber || 'No number'}
                         </button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          icon={CloudUpload}
-                          onClick={() => {
-                            const url = matchedClient?.oneDriveFolderUrl || FIRM_ONEDRIVE_ROOT_URL;
-                            window.open(url, '_blank', 'noopener,noreferrer');
-                            handleStoreInOneDrive(b);
-                          }}
-                          className="h-6 text-2xs px-2 text-fg-subtle hover:text-accent"
-                          title="Open client OneDrive folder to upload PDF"
-                        >
-                          Open OneDrive
-                        </Button>
-                      )}
-                    </td>
-
-                    {/* Actions */}
-                    <td className="text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        {canEdit && onReceivePayment && balanceDue > 0 && (
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => setPaymentTarget(b)}
-                            className="h-7 text-xs font-medium whitespace-nowrap"
-                          >
-                            Receive Payment
-                          </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() =>
-                            onOpenInvoiceModal(matchedClient || matchedDebtor || ({ tradeName: b.clientName } as any), b)
-                          }
-                          className="h-7 text-xs font-medium"
-                        >
-                          View
-                        </Button>
-                        <IconButton
-                          icon={MessageSquare}
-                          label="WhatsApp Client"
-                          size="sm"
-                          onClick={() => handleWhatsApp(b, false)}
-                        />
-                        <IconButton
-                          icon={Users}
-                          label="Send to Group"
-                          size="sm"
-                          onClick={() => handleWhatsApp(b, true)}
-                        />
-                        {onDeleteBilling && (
-                          <IconButton
-                            icon={Trash2}
-                            label="Delete Invoice"
-                            size="sm"
-                            className="text-fg-faint hover:text-danger"
-                            onClick={() => setInvoiceToDelete(b)}
-                          />
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </TableCard>
-        </>
-      ) : (
-        <>
-          {/* Radar KPI Metrics */}
-          <MetricGrid className="grid-cols-2 lg:grid-cols-4">
-            <Metric
-              label="Filed Returns Audited"
-              value={radarKPIs.totalAudited}
-              hint="Completed compliance filings"
-            />
-            <Metric
-              label="Billed Returns"
-              value={radarKPIs.billedReturns}
-              hint="Invoice matched in register"
-              tone="success"
-            />
-            <Metric
-              label="Missed Invoices"
-              value={radarKPIs.unbilledCount}
-              hint="Completed without invoice"
-              tone={radarKPIs.unbilledCount > 0 ? 'danger' : 'success'}
-            />
-            <Metric
-              label="Unbilled Potential"
-              value={formatINR(radarKPIs.unbilledPotential)}
-              hint="Estimated unbilled professional fees"
-              tone={radarKPIs.unbilledPotential > 0 ? 'warning' : undefined}
-            />
-          </MetricGrid>
-
-          {/* Missed Invoices Radar Table Card */}
-          <TableCard
-            toolbar={
-              <Toolbar className="justify-between flex-wrap gap-2.5">
-                <div className="flex items-center gap-2 flex-1 max-w-sm">
-                  <SearchInput
-                    value={radarSearch}
-                    onChange={(e) => setRadarSearch(e.target.value)}
-                    placeholder="Search client, GSTIN, PAN or return…"
-                  />
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Select
-                    value={radarCategory}
-                    onChange={(e) => setRadarCategory(e.target.value as any)}
-                    className="w-48 text-xs"
-                  >
-                    <option value="all">All Compliance Categories</option>
-                    <option value="Monthly Compliance">Monthly Compliance</option>
-                    <option value="Quarterly">Quarterly Compliance</option>
-                    <option value="Annual ITR">Annual ITR & ROC</option>
-                  </Select>
-
-                  <Select
-                    value={radarStatus}
-                    onChange={(e) => setRadarStatus(e.target.value as any)}
-                    className="w-48 text-xs font-medium"
-                  >
-                    <option value="missed">Missed (Unbilled Only)</option>
-                    <option value="billed">Billed</option>
-                    <option value="all">All Filed Returns</option>
-                  </Select>
-                </div>
-              </Toolbar>
-            }
-          >
-            {filteredRadarReturns.length === 0 ? (
-              <EmptyState
-                title={radarStatus === 'missed' ? 'Zero missed invoices detected' : 'No returns match filters'}
-                description={
-                  radarStatus === 'missed'
-                    ? 'All filed compliance returns and statutory filings currently have invoices generated.'
-                    : 'Try adjusting the search query or category filters.'
-                }
-              />
-            ) : (
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Client</th>
-                    <th>Return & Service</th>
-                    <th>Period / AY</th>
-                    <th>Filed Date / ARN</th>
-                    <th>Billing Status</th>
-                    <th className="text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredRadarReturns.map((item) => {
-                    const clientObj = clients.find((c) => c.id === item.clientId);
-                    return (
-                      <tr key={item.id} className="hover:bg-hover">
-                        <td className="py-2.5">
-                          <div className="font-medium text-fg">{item.tradeName}</div>
-                          <div className="flex items-center gap-1.5 text-xs text-fg-subtle mt-0.5 min-w-0">
-                            <span>{item.entityType}</span>
-                            <span className="text-fg-faint">·</span>
-                            <span className="ident text-2xs">{item.gstin || item.pan || '—'}</span>
-                          </div>
-                        </td>
-                        <td className="py-2.5">
-                          <div className="text-fg font-medium">{item.serviceType}</div>
-                          <div className="text-xs text-fg-subtle">{item.category}</div>
-                        </td>
-                        <td className="py-2.5 font-mono text-fg text-xs">{item.period}</td>
-                        <td className="py-2.5">
-                          <span className="ident text-xs text-fg-subtle" title={item.filedDateOrArn}>
-                            {item.filedDateOrArn}
-                          </span>
-                        </td>
-                        <td className="py-2.5">
-                          <Badge tone={item.isBilled ? 'success' : 'danger'}>
-                            {item.isBilled ? 'Billed' : 'Missed'}
-                          </Badge>
-                        </td>
-                        <td className="py-2.5 text-right">
-                          {item.isBilled ? (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => onOpenInvoiceModal(clientObj || null, item.matchedInvoice)}
-                            >
-                              View
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              onClick={() => handleGenerateInvoiceForReturn(item)}
-                            >
-                              Generate Invoice
+                      </td>
+                      <td className="num text-fg-muted whitespace-nowrap">{b.date ? formatDate(b.date) : '—'}</td>
+                      <td className="font-medium text-fg">{b.clientName}</td>
+                      <td className="text-fg-muted max-w-[220px] truncate" title={b.natureOfService}>
+                        {b.natureOfService || 'Professional fees'}
+                      </td>
+                      <td className="num text-right text-fg whitespace-nowrap">{formatINR(b.professionalIncome)}</td>
+                      <td className="num text-right text-fg-muted whitespace-nowrap">{b.oopExpenses ? formatINR(b.oopExpenses) : '—'}</td>
+                      <td className="num text-right font-medium text-fg whitespace-nowrap">{formatINR(invoiceTotalOf(b))}</td>
+                      <td
+                        className="num text-right text-fg whitespace-nowrap"
+                        title={carried > 0 ? `The invoice also shows ${formatINR(carried)} outstanding from earlier` : undefined}
+                      >
+                        {due > 0 ? formatINR(due) : '—'}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <Badge dot tone={draft ? 'neutral' : due <= 0 ? 'success' : b.billingStatus === 'Partially Paid' ? 'warning' : 'neutral'}>
+                          {draft ? 'Draft' : due <= 0 ? 'Paid' : b.billingStatus === 'Partially Paid' ? 'Part paid' : 'Billed'}
+                        </Badge>
+                      </td>
+                      <td>
+                        <div className="flex items-center justify-end gap-1">
+                          {canEdit && onReceivePayment && due > 0 && (
+                            <Button size="sm" onClick={() => setPaymentTarget(b)}>
+                              Receive Payment
                             </Button>
                           )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </TableCard>
-        </>
-      )}
+                          <IconButton icon={MessageSquare} label={`WhatsApp ${b.clientName}`} size="sm" onClick={() => handleWhatsApp(b)} />
+                          <span className="relative inline-flex">
+                            <IconButton icon={MoreHorizontal} label={`More for ${b.clientName}`} size="sm" onClick={() => setMenuFor(menuFor === key ? null : key)} />
+                            <Menu
+                              open={menuFor === key}
+                              onClose={() => setMenuFor(null)}
+                              align="right"
+                              width="w-52"
+                              items={[
+                                { value: 'view', label: 'View invoice', icon: Eye },
+                                { value: 'group', label: 'Send to WhatsApp group', icon: Users },
+                                { value: 'folder', label: 'Open client folder', icon: ExternalLink },
+                                ...(onDeleteBilling ? [{ value: 'delete', label: 'Delete', icon: Trash2, danger: true }] : []),
+                              ]}
+                              onSelect={(v) => {
+                                setMenuFor(null);
+                                if (v === 'view') open();
+                                if (v === 'group') handleWhatsApp(b, true);
+                                if (v === 'folder') window.open(client?.oneDriveFolderUrl || FIRM_ONEDRIVE_ROOT_URL, '_blank', 'noopener,noreferrer');
+                                if (v === 'delete') setToDelete(b);
+                              }}
+                            />
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ))}
 
-      {/* OneDrive File Inspector Modal */}
-      {viewingOneDriveDoc && (
-        <Modal
-          isOpen={!!viewingOneDriveDoc}
-          onClose={() => setViewingOneDriveDoc(null)}
-          size="sm"
-          icon={Cloud}
-          title="SharePoint / OneDrive File Details"
-          description={`Verified accounting document backup for ${viewingOneDriveDoc.entry.clientName}`}
-          footer={
-            <div className="flex items-center justify-between w-full">
-              <Button variant="ghost" onClick={() => setViewingOneDriveDoc(null)}>
-                Close
-              </Button>
-              <div className="flex items-center gap-2">
-                <a
-                  href={
-                    viewingOneDriveDoc.entry.oneDriveUrl ||
-                    viewingOneDriveDoc.client?.oneDriveFolderUrl ||
-                    FIRM_ONEDRIVE_ROOT_URL
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium bg-ink text-ink-fg hover:opacity-90 transition-opacity"
-                >
-                  <span>Open in OneDrive</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            </div>
-          }
-        >
-          <div className="space-y-4 text-xs">
-            <div className="p-3 rounded-md border border-line bg-subtle/60 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-fg">Document</span>
-                <span className="font-mono text-2xs text-fg-subtle">
-                  INV-{(viewingOneDriveDoc.entry.invoiceNumber || viewingOneDriveDoc.entry.serialNo.toString()).replace(/[^a-zA-Z0-9-]/g, '_')}.pdf
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-fg-subtle">Type</span>
-                <span className="font-medium text-fg">Adobe PDF (.pdf)</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-fg-subtle">Size</span>
-                <span className="font-mono text-fg">142 KB</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-fg-subtle">Status</span>
-                <span className="inline-flex items-center gap-1 text-success font-medium">
-                  <Check className="w-3 h-3" /> Cloud Synced
-                </span>
-              </div>
-            </div>
+        {tab === 'months' &&
+          (monthRows.length === 0 ? (
+            <EmptyState icon={ReceiptText} title={`No invoices for ${whenLabel}`} description="Choose a longer period to compare months." />
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Month</th>
+                  <th className="text-right">Invoices</th>
+                  <th className="text-right">{summaryService} fees</th>
+                  <th className="text-right">All fees</th>
+                  <th className="text-right">Expenses</th>
+                  <th className="text-right">Total billed</th>
+                  <th className="text-right">Collected</th>
+                  <th className="text-right">Still to collect</th>
+                </tr>
+              </thead>
+              <tbody>
+                {monthRows.map((m) => (
+                  <tr key={m.month}>
+                    <td>
+                      <button
+                        type="button"
+                        className="font-medium text-fg hover:text-accent"
+                        onClick={() => {
+                          setWhen(m.month);
+                          setTab('invoices');
+                        }}
+                      >
+                        {monthLabel(m.month)}
+                      </button>
+                    </td>
+                    <td className="num text-right text-fg-muted">{m.count}</td>
+                    <td className="num text-right text-fg">{formatINR(m.serviceFees)}</td>
+                    <td className="num text-right text-fg">{formatINR(m.fees)}</td>
+                    <td className="num text-right text-fg-muted">{formatINR(m.expenses)}</td>
+                    <td className="num text-right font-medium text-fg">{formatINR(m.billed)}</td>
+                    <td className="num text-right text-fg">{formatINR(m.collected)}</td>
+                    <td className="num text-right text-fg">{formatINR(m.outstanding)}</td>
+                  </tr>
+                ))}
+                {monthRows.length > 1 && (
+                  <tr className="bg-subtle">
+                    <td className="font-semibold text-fg">Total</td>
+                    <td className="num text-right font-semibold text-fg">{monthRows.reduce((n, m) => n + m.count, 0)}</td>
+                    {(['serviceFees', 'fees', 'expenses', 'billed', 'collected', 'outstanding'] as const).map((k) => (
+                      <td key={k} className="num text-right font-semibold text-fg">
+                        {formatINR(monthRows.reduce((n, m) => n + m[k], 0))}
+                      </td>
+                    ))}
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          ))}
 
-            <div>
-              <span className="text-2xs font-semibold uppercase tracking-wider text-fg-subtle block mb-1">
-                Folder Location
-              </span>
-              <div className="p-2 rounded border border-line bg-surface font-mono text-2xs text-fg break-all">
-                {viewingOneDriveDoc.client?.oneDriveFolderUrl ||
-                  FIRM_ONEDRIVE_ROOT_URL}
-              </div>
-            </div>
-
-            <p className="text-2xs text-fg-muted leading-relaxed">
-              This invoice copy was archived to the firm's Microsoft 365 SharePoint repository with SHA-256 integrity confirmation.
-            </p>
-          </div>
-        </Modal>
-      )}
+        {tab === 'unbilled' &&
+          (unbilledRows.length === 0 ? (
+            <EmptyState title={query ? 'Nothing matches' : 'All finished work has been billed'} description="Filed returns without an invoice are listed here." />
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Client</th>
+                  <th>Return</th>
+                  <th>Period</th>
+                  <th>Acknowledgement</th>
+                  <th className="text-right">Usual fee</th>
+                  <th className="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {unbilledRows.slice((unbilledPage - 1) * PAGE_SIZE, unbilledPage * PAGE_SIZE).map((u) => (
+                  <tr key={u.id}>
+                    <td className="font-medium text-fg">{u.name}</td>
+                    <td className="text-fg-muted">{u.what}</td>
+                    <td className="num text-fg-muted whitespace-nowrap">{u.period}</td>
+                    <td className={cn('ident', u.reference ? 'text-fg-muted' : 'text-fg-faint')}>{u.reference || '—'}</td>
+                    <td className="num text-right text-fg">{u.fee ? formatINR(u.fee) : '—'}</td>
+                    <td className="text-right">
+                      {canEdit && (
+                        <Button size="sm" onClick={() => billWork(u)}>
+                          Create Invoice
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ))}
+      </TableCard>
 
       <ConfirmDialog
-        isOpen={!!invoiceToDelete}
-        onClose={() => setInvoiceToDelete(null)}
-        title={`Delete invoice ${invoiceToDelete?.invoiceNumber || ''}?`}
-        description={`This will permanently remove the billing record for ${invoiceToDelete?.clientName || 'this client'}. Remaining invoices will retain their permanent numbers.`}
+        isOpen={!!toDelete}
+        onClose={() => setToDelete(null)}
+        title={`Delete invoice ${toDelete?.invoiceNumber || ''}?`}
+        description={`This permanently removes the invoice for ${toDelete?.clientName || 'this client'} and takes its amount off the client's balance. Other invoices keep their numbers.`}
         confirmLabel="Delete Invoice"
         danger
         onConfirm={() => {
-          if (invoiceToDelete) {
-            onDeleteBilling?.(invoiceToDelete.id || invoiceToDelete.invoiceNumber || '');
-            setInvoiceToDelete(null);
-          }
+          if (toDelete) onDeleteBilling?.(toDelete.id || toDelete.invoiceNumber || '');
+          setToDelete(null);
         }}
       />
 
       <ConfirmDialog
         isOpen={confirmBulkDelete}
         onClose={() => setConfirmBulkDelete(false)}
-        title={`Delete ${selectedInvoiceIds.length} selected invoice${selectedInvoiceIds.length === 1 ? '' : 's'}?`}
-        description="Are you sure? This permanently removes the selected invoices and reverses any billed amounts from Debtors."
-        confirmLabel={`Delete ${selectedInvoiceIds.length} Invoices`}
+        title={`Delete ${chosen.length} ${chosen.length === 1 ? 'invoice' : 'invoices'}?`}
+        description="This permanently removes them and takes their amounts off the clients' balances."
+        confirmLabel="Delete Invoices"
         danger
         onConfirm={async () => {
-          const chosen = sortedBillings.filter((b, i) =>
-            selectedInvoiceIds.includes(b.id || `${b.period}-${b.serialNo}-${i}`)
-          );
-          const keys = chosen.map((b) => b.id || b.invoiceNumber || '').filter(Boolean);
-          if (onBulkDeleteBillings) {
-            await onBulkDeleteBillings(keys);
-          } else if (onDeleteBilling) {
-            for (const k of keys) onDeleteBilling(k);
-          }
-          setSelectedInvoiceIds([]);
+          await onBulkDeleteBillings?.(chosen.map((b) => b.id || b.invoiceNumber || '').filter(Boolean));
+          setSelected([]);
         }}
       />
 
@@ -1189,27 +728,23 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
         isOpen={!!paymentTarget}
         onClose={() => setPaymentTarget(null)}
         invoice={paymentTarget}
-        onConfirm={async (inv, amount, mode, reference, bankAccount) => {
-          await onReceivePayment?.(inv, amount, mode, reference, bankAccount);
+        onConfirm={async (inv, amount, payMode, reference, bankAccount) => {
+          await onReceivePayment?.(inv, amount, payMode, reference, bankAccount);
         }}
       />
 
       <SelectRecipientModal
-        isOpen={!!recipientPickerTarget}
-        onClose={() => setRecipientPickerTarget(null)}
-        clientName={recipientPickerTarget?.entry.clientName}
-        options={recipientPickerTarget?.options || []}
+        isOpen={!!recipientPicker}
+        onClose={() => setRecipientPicker(null)}
+        clientName={recipientPicker?.entry.clientName}
+        options={recipientPicker?.options || []}
         onSelect={(opt) => {
-          if (recipientPickerTarget) {
-            sendToIndividual(opt.phone, recipientPickerTarget.msg);
-          }
-          setRecipientPickerTarget(null);
+          if (recipientPicker) sendToIndividual(opt.phone, recipientPicker.msg);
+          setRecipientPicker(null);
         }}
         onSendToGroup={() => {
-          if (recipientPickerTarget) {
-            sendToGroup(recipientPickerTarget.msg);
-          }
-          setRecipientPickerTarget(null);
+          if (recipientPicker) sendToGroup(recipientPicker.msg);
+          setRecipientPicker(null);
         }}
       />
     </div>

@@ -19,7 +19,7 @@ export const MASTER_TABS: MasterTabConfig[] = [
     label: 'Monthly GST',
     shortLabel: 'Monthly GST',
     cadence: 'monthly',
-    description: 'Monthly GST filing clients, portal credentials, fees, tax payable, and balances.',
+    description: 'Clients whose GST is filed every month, with their portal logins.',
     showEmail: true,
   },
   {
@@ -27,7 +27,7 @@ export const MASTER_TABS: MasterTabConfig[] = [
     label: 'ITR (Individual & Business)',
     shortLabel: 'Annual ITR',
     cadence: 'yearly',
-    description: 'Yearly Income Tax Return register covering Individual (Other than business) and Business Income.',
+    description: 'Clients whose income tax return is filed every year.',
     showItrType: true,
     showReference: true,
     showNatureOfService: true,
@@ -37,7 +37,7 @@ export const MASTER_TABS: MasterTabConfig[] = [
     label: 'Quarterly / TDS',
     shortLabel: 'Quarterly / TDS',
     cadence: 'monthly',
-    description: 'Quarterly GST (QRMP) and TDS compliance clients with recurring fee tracking.',
+    description: 'Clients with quarterly GST (QRMP) or TDS returns.',
     showReference: true,
   },
   {
@@ -45,7 +45,7 @@ export const MASTER_TABS: MasterTabConfig[] = [
     label: 'Tax Audit & Firms',
     shortLabel: 'Tax Audit',
     cadence: 'yearly',
-    description: 'Annual Tax Audit, society, and firm compliance clients.',
+    description: 'Tax audit clients, societies and firms.',
     showReference: true,
   },
   {
@@ -53,7 +53,7 @@ export const MASTER_TABS: MasterTabConfig[] = [
     label: 'Company / ROC',
     shortLabel: 'Company / ROC',
     cadence: 'yearly',
-    description: 'Private Limited companies and LLP annual ROC & corporate tax clients.',
+    description: 'Private limited companies and LLPs with yearly ROC filings.',
     showReference: true,
   },
 ];

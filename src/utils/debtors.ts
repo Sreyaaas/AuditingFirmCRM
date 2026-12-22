@@ -320,13 +320,12 @@ export const invoiceTotalOf = (b: Pick<OfficeBillingEntry, 'professionalIncome' 
 export const invoicePaidOf = (
   b: Pick<OfficeBillingEntry, 'professionalIncome' | 'oopExpenses' | 'advanceReceived' | 'receivedAmount' | 'billingStatus'>
 ): number => {
-  if (typeof b.receivedAmount === 'number' && !Number.isNaN(b.receivedAmount)) {
-    return round2(Math.max(0, b.receivedAmount));
-  }
+  const recorded = round2(Math.max(0, Number(b.receivedAmount) || 0));
+  // Invoices imported from the office Excel say "Received" but carry no amount.
   if (b.billingStatus === 'Received') {
-    return round2(Math.max(0, invoiceTotalOf(b) - (Number(b.advanceReceived) || 0)));
+    return Math.max(recorded, round2(invoiceTotalOf(b) - (Number(b.advanceReceived) || 0)), 0);
   }
-  return 0;
+  return recorded;
 };
 
 export const invoiceBalanceDueOf = (
@@ -383,3 +382,34 @@ export const autoAdvanceDebtorsToIST = (
  */
 export const isDraftInvoice = (b: Pick<OfficeBillingEntry, 'billingStatus' | 'lineItems'>): boolean =>
   b.billingStatus === 'Pending' && Array.isArray(b.lineItems) && b.lineItems.length > 0;
+
+/**
+ * Applies one person's change to the newest copy of an account, instead of overwriting it.
+ * `before` and `after` are the account as that person saw and changed it; `fresh` is what the
+ * database holds now. Money another person booked in between is kept.
+ */
+export const mergeDebtorChange = (before: DebtorRecord, after: DebtorRecord, fresh: DebtorRecord): DebtorRecord => {
+  const first = (r: DebtorRecord) => [...r.months].sort((a, b) => a.month.localeCompare(b.month))[0];
+  let merged: DebtorRecord = { ...fresh };
+  for (const key of ['clientId', 'clientName', 'phone', 'entityType', 'assignedStaff', 'sNo', 'lastReminderSent'] as const) {
+    if (after[key] !== before[key]) (merged as any)[key] = after[key];
+  }
+  for (const m of after.months) merged = ensureMonth(merged, m.month);
+  const months = merged.months.map((m) => {
+    const a = after.months.find((x) => x.month === m.month);
+    const b = before.months.find((x) => x.month === m.month);
+    if (!a && !b) return m;
+    return {
+      ...m,
+      billed: round2(Math.max(0, m.billed + (a?.billed || 0) - (b?.billed || 0))),
+      received: round2(Math.max(0, m.received + (a?.received || 0) - (b?.received || 0))),
+    };
+  });
+  // Later opening balances follow from the first month, so only that one can carry a correction.
+  const openingChange = round2((first(after)?.opening || 0) - (first(before)?.opening || 0));
+  if (openingChange && first(after)?.month === first(before)?.month) {
+    const earliest = [...months].sort((x, y) => x.month.localeCompare(y.month))[0];
+    earliest.opening = round2(earliest.opening + openingChange);
+  }
+  return recalcDebtor({ ...merged, months });
+};

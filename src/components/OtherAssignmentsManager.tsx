@@ -1,18 +1,11 @@
 import React, { useState, useMemo } from 'react';
-import {
-  Briefcase,
-  Plus,
-  MessageSquare,
-  Trash2,
-  ChevronDown,
-  Calendar,
-  CheckCircle2,
-  Clock,
-  AlertCircle,
-  FileText,
-  Pencil,
-} from 'lucide-react';
-import { Client, MonthlyTask, StaffMember, FilingStatus } from '../types/crm';
+import { Briefcase, Plus, MessageSquare, Trash2, ChevronDown, Pencil } from 'lucide-react';
+import { Client, MonthlyTask, StaffMember, FilingStatus, WorkPriority } from '../types/crm';
+import { SHOW_OWNER } from '../config/features';
+import { useFeeAccess } from '../utils/feeAccess';
+import { WorkView, byPriorityThenDue, daysUntil, inWorkView, isDone, isDueSoon, isOverdue, workViewTabs } from '../utils/work';
+import { PriorityPicker } from './Priority';
+import { PriorityField } from './ComplianceDialogs';
 import { currentFyRange } from '../utils/date';
 import {
   Avatar,
@@ -24,8 +17,6 @@ import {
   IconButton,
   Input,
   Menu,
-  Metric,
-  MetricGrid,
   PageHeader,
   Pagination,
   SearchInput,
@@ -39,7 +30,6 @@ import {
   formatINR,
   statusTone,
 } from './ui';
-import { useResponsivePageSize } from '../hooks/useResponsivePageSize';
 
 export interface OtherAssignmentsManagerProps {
   tasks: MonthlyTask[];
@@ -47,6 +37,7 @@ export interface OtherAssignmentsManagerProps {
   selectedStaffId?: string | null;
   isAdmin?: boolean;
   onUpdateStatus: (taskId: string, newStatus: FilingStatus) => void;
+  onSetPriority: (ids: string[], priority: WorkPriority) => void;
   onDelete?: (taskId: string) => void;
   onOpenWhatsApp: (task: MonthlyTask) => void;
   onSelectClient: (clientId: string) => void;
@@ -76,6 +67,7 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
   selectedStaffId,
   isAdmin,
   onUpdateStatus,
+  onSetPriority,
   onDelete,
   onOpenWhatsApp,
   onSelectClient,
@@ -84,33 +76,25 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
   clients = [],
 }) => {
   const [editing, setEditing] = useState<MonthlyTask | null>(null);
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<WorkView>('open');
   const [fyFilter, setFyFilter] = useState<string>('all');
+  const showFees = useFeeAccess();
   const [staffFilterState, setStaffFilterState] = useState<string>(selectedStaffId || 'all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [openStatusMenuId, setOpenStatusMenuId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<MonthlyTask | null>(null);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [customPageSize, setCustomPageSize] = useState<number | null>(50);
-  const itemsPerPage = customPageSize ?? 50;
-  const setItemsPerPage = (n: number) => setCustomPageSize(n);
+  const itemsPerPage = 50;
 
   // Filter tasks
-  const effectiveStaffFilter = selectedStaffId || (staffFilterState !== 'all' ? staffFilterState : null);
+  const effectiveStaffFilter = selectedStaffId || (SHOW_OWNER && staffFilterState !== 'all' ? staffFilterState : null);
 
-  const filteredTasks = useMemo(() => {
+  // Everything that matches the filters; the tabs then split it by status, so their counts add up.
+  const matching = useMemo(() => {
     return tasks.filter((task) => {
       if (effectiveStaffFilter && task.assignedStaffId !== effectiveStaffFilter) return false;
-      if (statusFilter !== 'all') {
-        if (statusFilter === 'Completed' && (task.status === 'Completed' || task.status === 'Filed')) {
-          // match
-        } else if (task.status !== statusFilter) {
-          return false;
-        }
-      }
       if (fyFilter !== 'all') {
-        const taskFY = task.financialYear || currentFyRange().fy;
-        if (taskFY !== fyFilter) return false;
+        if ((task.financialYear || currentFyRange().fy) !== fyFilter) return false;
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
@@ -122,38 +106,29 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
       }
       return true;
     });
-  }, [tasks, effectiveStaffFilter, statusFilter, fyFilter, searchQuery]);
+  }, [tasks, effectiveStaffFilter, fyFilter, searchQuery]);
+
+  const filteredTasks = useMemo(() => matching.filter((t) => inWorkView(t, statusFilter)).sort(byPriorityThenDue), [matching, statusFilter]);
 
   const totalPages = Math.ceil(filteredTasks.length / itemsPerPage) || 1;
+  const page = Math.min(currentPage, totalPages);
   const paginatedTasks = useMemo(() => {
-    const start = (currentPage - 1) * itemsPerPage;
+    const start = (page - 1) * itemsPerPage;
     return filteredTasks.slice(start, start + itemsPerPage);
-  }, [filteredTasks, currentPage, itemsPerPage]);
-
-  // Metrics
-  const inProgressCount = useMemo(() => tasks.filter((t) => t.status === 'In Progress').length, [tasks]);
-  const underReviewCount = useMemo(() => tasks.filter((t) => t.status === 'Under Review').length, [tasks]);
-  const completedCount = useMemo(
-    () => tasks.filter((t) => t.status === 'Completed' || t.status === 'Filed').length,
-    [tasks]
-  );
-  const totalEstimatedFees = useMemo(
-    () => tasks.reduce((sum, t) => sum + (t.estimatedFee || 0), 0),
-    [tasks]
-  );
+  }, [filteredTasks, page]);
 
   const getStaff = (id: string) => staffList.find((s) => s.id === id);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Header */}
       <PageHeader
         section="assignments"
         title="Other Assignments"
-        description={`${tasks.length} client assignments · Secretarial, incorporation, deed amendments, and ad-hoc filings`}
+        description="Incorporations, deeds, registrations and other one-off work"
         actions={
           <div className="flex items-center gap-2">
-            {!selectedStaffId && (
+            {SHOW_OWNER && !selectedStaffId && (
               <Select
                 value={staffFilterState}
                 onChange={(e) => {
@@ -196,19 +171,10 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
         }
       />
 
-      {/* KPI Metric Strip */}
-      <MetricGrid className="grid-cols-2 lg:grid-cols-5">
-        <Metric label="Total Assignments" value={tasks.length} hint="All active & historical" />
-        <Metric label="In Progress" value={inProgressCount} hint="Active assignment execution" tone="warning" />
-        <Metric label="Under Review" value={underReviewCount} hint="Partner review pending" tone="info" />
-        <Metric label="Completed" value={completedCount} hint="Assignments fulfilled" tone="success" />
-        <Metric label="Total Value" value={formatINR(totalEstimatedFees)} hint="Estimated professional fees" />
-      </MetricGrid>
-
       {/* Table Card */}
       <TableCard
         toolbar={
-          <div className="space-y-2.5 px-3 py-2.5 border-b border-line">
+          <div className="px-3 pt-1 pb-2 lg:pb-0 border-b border-line">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <Tabs
                 className="border-b-0"
@@ -217,29 +183,7 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
                   setStatusFilter(v);
                   setCurrentPage(1);
                 }}
-                options={[
-                  { value: 'all', label: 'All', count: tasks.length },
-                  {
-                    value: 'Docs Pending',
-                    label: 'Docs Pending',
-                    count: tasks.filter((t) => t.status === 'Docs Pending').length || undefined,
-                  },
-                  {
-                    value: 'In Progress',
-                    label: 'In Progress',
-                    count: inProgressCount || undefined,
-                  },
-                  {
-                    value: 'Under Review',
-                    label: 'Under Review',
-                    count: underReviewCount || undefined,
-                  },
-                  {
-                    value: 'Completed',
-                    label: 'Completed',
-                    count: completedCount || undefined,
-                  },
-                ]}
+                options={workViewTabs(matching)}
               />
 
               <div className="flex items-center gap-2 w-full lg:w-auto">
@@ -253,20 +197,6 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
                     }}
                   />
                 </div>
-                <Select
-                  aria-label="Items per page"
-                  value={String(itemsPerPage)}
-                  onChange={(e) => {
-                    setItemsPerPage(Number(e.target.value));
-                    setCurrentPage(1);
-                  }}
-                  className="h-7 text-xs w-auto font-mono shrink-0"
-                >
-                  <option value="5">5 / page</option>
-                  <option value="10">10 / page</option>
-                  <option value="25">25 / page</option>
-                  <option value="50">50 / page</option>
-                </Select>
               </div>
             </div>
           </div>
@@ -274,7 +204,7 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
         footer={
           filteredTasks.length > 0 && (
             <Pagination
-              page={currentPage}
+              page={page}
               totalPages={totalPages}
               totalItems={filteredTasks.length}
               pageSize={itemsPerPage}
@@ -290,30 +220,30 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
               <th className="w-10 text-center">#</th>
               <th className="w-40">Due Date</th>
               <th className="w-56">Client</th>
-              <th>Assignment Work / Scope</th>
+              <th>Assignment</th>
               <th className="w-28 text-center">Financial Year</th>
-              <th className="w-40">Owner</th>
+              {SHOW_OWNER && <th className="w-40">Owner</th>}
               <th className="w-36 text-center">Status</th>
-              <th className="w-32 text-right">Est. Fee</th>
+              {showFees && <th className="w-32 text-right">Est. Fee</th>}
               <th className="w-24 text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
             {paginatedTasks.length === 0 ? (
               <tr>
-                <td colSpan={9} className="py-12">
+                <td colSpan={7 + Number(SHOW_OWNER) + Number(showFees)} className="py-12">
                   <EmptyState
                     icon={Briefcase}
                     title="No assignments found"
                     description={
-                      searchQuery || statusFilter !== 'all' || fyFilter !== 'all'
-                        ? 'Try clearing the search query or status filters.'
-                        : 'No ad-hoc client assignments have been added yet.'
+                      tasks.length > 0
+                        ? 'Nothing in this tab. Try another tab, year or search term.'
+                        : 'Add one-off work such as an incorporation or a deed.'
                     }
                     action={
                       onNewAssignment && (
                         <Button variant="primary" icon={Plus} onClick={onNewAssignment}>
-                          Add First Assignment
+                          Add Assignment
                         </Button>
                       )
                     }
@@ -323,15 +253,16 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
             ) : (
               paginatedTasks.map((task, idx) => {
                 const staff = getStaff(task.assignedStaffId);
-                const isOverdue = task.daysRemaining < 0 && task.status !== 'Completed' && task.status !== 'Filed';
-                const isDueSoon = task.daysRemaining >= 0 && task.daysRemaining <= 5 && task.status !== 'Completed' && task.status !== 'Filed';
-                const isDone = task.status === 'Completed' || task.status === 'Filed';
+                const overdue = isOverdue(task);
+                const dueSoon = isDueSoon(task, 5);
+                const done = isDone(task.status);
+                const days = task.dueDate ? daysUntil(task.dueDate) : task.daysRemaining;
 
                 return (
                   <tr key={task.id} className="hover:bg-hover transition-colors">
                     {/* Index */}
                     <td className="text-center font-mono text-fg-subtle text-xs">
-                      {(currentPage - 1) * itemsPerPage + idx + 1}
+                      {(page - 1) * itemsPerPage + idx + 1}
                     </td>
 
                     {/* Due Date */}
@@ -339,14 +270,14 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
                       <div className="flex flex-col">
                         <span className="font-mono text-xs text-fg">{formatDate(task.dueDate)}</span>
                         <div className="mt-0.5">
-                          {isDone ? (
-                            <span className="text-xs font-medium text-success">Fulfilled</span>
-                          ) : isOverdue ? (
-                            <span className="num text-xs font-bold text-danger">Overdue ({Math.abs(task.daysRemaining)}d)</span>
-                          ) : isDueSoon ? (
-                            <span className="num text-xs font-semibold text-warning">Due in {task.daysRemaining}d</span>
+                          {done ? (
+                            <span className="text-xs font-medium text-success">Completed</span>
+                          ) : overdue ? (
+                            <span className="num text-xs font-medium text-danger">{Math.abs(days)}d overdue</span>
+                          ) : dueSoon ? (
+                            <span className="num text-xs font-medium text-warning">{days === 0 ? 'Due today' : `Due in ${days}d`}</span>
                           ) : (
-                            <span className="num text-xs text-fg-subtle">In {task.daysRemaining} days</span>
+                            <span className="num text-xs text-fg-subtle">In {days} days</span>
                           )}
                         </div>
                       </div>
@@ -362,15 +293,20 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
                         <span className="text-sm font-semibold text-fg group-hover:text-accent truncate">
                           {task.tradeName}
                         </span>
-                        <span className="ident text-2xs text-fg-subtle truncate">{task.gstin || 'Unregistered'}</span>
+                        <span className="ident text-2xs text-fg-subtle truncate">{task.gstin}</span>
                       </button>
                     </td>
 
                     {/* Work / Scope */}
                     <td>
                       <div className="min-w-0">
-                        <div className="text-sm font-medium text-fg truncate">
-                          {task.assignmentTitle || task.filingType}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-sm font-medium text-fg truncate">{task.assignmentTitle || task.filingType}</span>
+                          <PriorityPicker
+                            priority={task.priority}
+                            label={task.assignmentTitle || task.filingType}
+                            onChange={(p) => onSetPriority([task.id], p as WorkPriority)}
+                          />
                         </div>
                         {task.notes && (
                           <div className="text-xs text-fg-subtle mt-0.5 truncate max-w-md">
@@ -382,24 +318,25 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
 
                     {/* Financial Year */}
                     <td className="text-center">
-                      <span className="font-mono text-xs px-2 py-0.5 rounded bg-subtle border border-line text-fg font-medium">
-                        {task.financialYear || currentFyRange().fy}
+                      <span className="num text-xs text-fg-muted">
+                        {task.financialYear || '—'}
                       </span>
                     </td>
 
-                    {/* Owner */}
-                    <td>
-                      <div className="flex items-center gap-2">
-                        {staff ? (
-                          <>
-                            <Avatar initials={staff.initials} seed={staff.name} size="xs" />
-                            <span className="text-xs font-medium text-fg truncate">{staff.name}</span>
-                          </>
-                        ) : (
-                          <span className="text-xs text-fg-faint">—</span>
-                        )}
-                      </div>
-                    </td>
+                    {SHOW_OWNER && (
+                      <td>
+                        <div className="flex items-center gap-2">
+                          {staff ? (
+                            <>
+                              <Avatar initials={staff.initials} seed={staff.name} size="xs" />
+                              <span className="text-xs font-medium text-fg truncate">{staff.name}</span>
+                            </>
+                          ) : (
+                            <span className="text-xs text-fg-faint">—</span>
+                          )}
+                        </div>
+                      </td>
+                    )}
 
                     {/* Status Dropdown */}
                     <td className="text-center">
@@ -434,9 +371,11 @@ export const OtherAssignmentsManager: React.FC<OtherAssignmentsManagerProps> = (
                     </td>
 
                     {/* Estimated Fee */}
-                    <td className="text-right num font-mono text-xs font-medium text-fg">
-                      {task.estimatedFee && task.estimatedFee > 0 ? formatINR(task.estimatedFee) : '—'}
-                    </td>
+                    {showFees && (
+                      <td className="text-right num font-mono text-xs font-medium text-fg">
+                        {task.estimatedFee && task.estimatedFee > 0 ? formatINR(task.estimatedFee) : '—'}
+                      </td>
+                    )}
 
                     {/* Actions */}
                     <td className="text-right">
@@ -516,6 +455,7 @@ const EditAssignmentModal: React.FC<{
   onClose: () => void;
   onSave: (task: MonthlyTask) => void | Promise<void>;
 }> = ({ task, clients, staffList, onClose, onSave }) => {
+  const showFees = useFeeAccess();
   const [title, setTitle] = useState(task.assignmentTitle || task.filingType || '');
   const [clientId, setClientId] = useState(task.clientId || '');
   const [staffId, setStaffId] = useState(task.assignedStaffId || '');
@@ -523,6 +463,7 @@ const EditAssignmentModal: React.FC<{
   const [fy, setFy] = useState(task.financialYear || '');
   const [fee, setFee] = useState(task.estimatedFee ? String(task.estimatedFee) : '');
   const [notes, setNotes] = useState(task.notes || '');
+  const [priority, setPriority] = useState<WorkPriority>(task.priority || 'Normal');
   const [saving, setSaving] = useState(false);
 
   const clientKnown = clients.some((c) => c.id === clientId);
@@ -542,6 +483,7 @@ const EditAssignmentModal: React.FC<{
         gstin: client ? client.gstin || '' : task.gstin,
         phone: client ? client.phone || '' : task.phone,
         assignedStaffId: staffId,
+        priority,
         dueDate,
         financialYear: fy || undefined,
         estimatedFee: Number(fee.replace(/,/g, '')) || 0,
@@ -585,7 +527,8 @@ const EditAssignmentModal: React.FC<{
           </Select>
         </Field>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Field label="Owner">
+          <PriorityField value={priority} onChange={setPriority} />
+          {SHOW_OWNER && <Field label="Owner">
             <Select value={staffId} onChange={(e) => setStaffId(e.target.value)}>
               <option value="">Unassigned</option>
               {staffList.map((s) => (
@@ -594,7 +537,7 @@ const EditAssignmentModal: React.FC<{
                 </option>
               ))}
             </Select>
-          </Field>
+          </Field>}
           <Field label="Due date" required>
             <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} required className="num" />
           </Field>
@@ -610,9 +553,11 @@ const EditAssignmentModal: React.FC<{
                 ))}
             </Select>
           </Field>
-          <Field label="Estimated fee (₹)">
-            <Input inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value.replace(/[^0-9.,]/g, ''))} className="num" />
-          </Field>
+          {showFees && (
+            <Field label="Estimated fee (₹)">
+              <Input inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value.replace(/[^0-9.,]/g, ''))} className="num" />
+            </Field>
+          )}
         </div>
         <Field label="Notes">
           <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} />

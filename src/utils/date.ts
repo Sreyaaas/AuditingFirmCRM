@@ -25,6 +25,7 @@ export const currentFyRange = (d: Date = new Date()) => {
   return {
     fyStart,
     fy, // e.g. '2026-27'
+    prevFy,
     fyLabel: `FY ${fy}`, // e.g. 'FY 2026-27'
     ayLabel: `AY ${ay}`, // e.g. 'AY 2027-28'
     prevFyLabel: `FY ${prevFy}`, // e.g. 'FY 2025-26'

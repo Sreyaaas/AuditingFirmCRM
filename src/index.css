@@ -322,6 +322,12 @@ html.dark {
     @apply sticky top-0 z-10 h-9 px-3 text-left align-middle text-2xs font-medium uppercase tracking-[0.06em] text-fg-subtle
       bg-subtle border-b border-line whitespace-nowrap;
   }
+  .data-table thead th.text-right {
+    text-align: right;
+  }
+  .data-table thead th.text-center {
+    text-align: center;
+  }
   .data-table tbody td {
     @apply h-11 px-3 align-middle border-b border-line;
   }
@@ -353,6 +359,19 @@ html.dark {
 [data-theme$='-dark'] .av-7, html.dark .av-7 { background: rgb(49 46 129 / 0.55); color: rgb(199 210 254); }
 .av-8 { background: rgb(226 232 240); color: rgb(51 65 85); }
 [data-theme$='-dark'] .av-8, html.dark .av-8 { background: rgb(51 65 85 / 0.6); color: rgb(203 213 225); }
+
+/* DSC tag colours. These stand for the real coloured tag tied to the USB, so they are the
+   same solid colours in both themes. */
+.dsc-red { background: rgb(200 30 30); color: rgb(255 255 255); }
+.dsc-orange { background: rgb(234 120 20); color: rgb(24 24 27); }
+.dsc-yellow { background: rgb(250 204 21); color: rgb(24 24 27); }
+.dsc-green { background: rgb(21 128 61); color: rgb(255 255 255); }
+.dsc-blue { background: rgb(29 78 216); color: rgb(255 255 255); }
+.dsc-purple { background: rgb(109 40 217); color: rgb(255 255 255); }
+.dsc-pink { background: rgb(244 114 182); color: rgb(24 24 27); }
+.dsc-brown { background: rgb(120 63 24); color: rgb(255 255 255); }
+.dsc-black { background: rgb(24 24 27); color: rgb(255 255 255); box-shadow: inset 0 0 0 1px rgb(113 113 122); }
+.dsc-white { background: rgb(255 255 255); color: rgb(24 24 27); box-shadow: inset 0 0 0 1px rgb(161 161 170); }
 
 /* Section colours as text only (sidebar icons). Same hues as .av-N. */
 .tx-0 { color: rgb(37 99 235); }   .tx-1 { color: rgb(22 163 74); }   .tx-2 { color: rgb(217 119 6); }

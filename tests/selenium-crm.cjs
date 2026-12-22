@@ -197,6 +197,10 @@ async function runTests() {
       await driver.findElement(By.xpath("//button[contains(., 'Mark Filed')]")).click();
       await driver.sleep(600);
 
+      // Finished work leaves the Open list and is kept under Completed.
+      await driver.findElement(By.xpath("//main//button[starts-with(normalize-space(.), 'Completed')]")).click();
+      await driver.sleep(400);
+
       const tableText = await driver.findElement(By.css('tbody')).getText();
       if (tableText.includes('Filed') && tableText.includes('AA3211260481234')) {
         console.log('[PASS] Test 9: Task marked Filed with the entered ARN');

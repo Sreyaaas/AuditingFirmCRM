@@ -1096,6 +1096,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
 
       onClose();
     } catch (err: any) {
+      if (err?.nextNumber) setInvoiceNumber(err.nextNumber);
       dispatchAppToast(err?.message || 'Failed to save invoice', true);
     } finally {
       setIsSaving(false);

@@ -284,6 +284,7 @@ export const restoreFullBackup = async (parsed: ParsedBackup): Promise<RestoreRe
       { key: 'office_billings', table: 'office_billings', conflict: 'id', label: 'Invoices' },
       { key: 'master_data_records', table: 'master_data_records', conflict: 'id', label: 'Master Data' },
       { key: 'tickets', table: 'tickets', conflict: 'id', label: 'Calls' },
+      { key: 'dsc_records', table: 'dsc_records', conflict: 'id', label: 'DSCs' },
       { key: 'practice_configs', table: 'practice_configs', conflict: 'id', label: 'Lists' },
       { key: 'app_settings', table: 'app_settings', conflict: 'key', label: 'Settings' },
     ];
@@ -301,6 +302,13 @@ export const restoreFullBackup = async (parsed: ParsedBackup): Promise<RestoreRe
         count += batch.length;
       }
       if (count > 0) restored[spec.label] = count;
+    }
+    // Logins stay encrypted in the backup; the database checks they open with its own key.
+    const logins = Array.isArray(parsed.raw.portal_credentials) ? parsed.raw.portal_credentials : [];
+    if (logins.length > 0) {
+      const { data, error } = await supabase.rpc('credential_restore', { p_rows: logins });
+      if (error) errors.push(`Portal logins: ${error.message}`);
+      else restored['Portal logins'] = Number(data) || logins.length;
     }
     return { restored, preRestoreBackup, errors };
   }
@@ -323,7 +331,7 @@ export const restoreFullBackup = async (parsed: ParsedBackup): Promise<RestoreRe
     if (firstErr) errors.push(`${label}: ${firstErr}`);
   };
 
-  await saveAll('Clients', (raw.clients || []) as Client[], (c) => saveClientToDb(c));
+  await saveAll('Clients', (raw.clients || []) as Client[], (c) => saveClientToDb(c, { restore: true }));
   await saveAll('Tasks', (raw.monthlyTasks || []) as MonthlyTask[], (t) => saveTaskToDb(t));
   await saveAll('ITR returns', (raw.itrFilings || []) as ITRFiling[], (i) => saveItrFilingToDb(i));
   await saveAll('Debtors', (raw.debtors || []) as DebtorRecord[], (d) => saveDebtorToDb(d));

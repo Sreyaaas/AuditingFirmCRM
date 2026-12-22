@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarPlus,
-  Check,
-  Copy,
   Database,
   Download,
   Eye,
@@ -19,7 +17,11 @@ import {
   MasterDataCategory,
   MasterDataRecord,
   MasterPeriodValues,
+  PortalCredential,
 } from '../types/crm';
+import { SHOW_MASTER_AMOUNTS } from '../config/features';
+import { MASTER_TO_CREDENTIAL, findCredential } from '../utils/credentials';
+import { CopyText, PasswordCell } from './PasswordCell';
 import { findDebtorForClient } from '../utils/debtors';
 import {
   Badge,
@@ -67,10 +69,11 @@ interface MasterDataManagerProps {
   clients: Client[];
   canEdit?: boolean;
   onSaveRecord: (record: MasterDataRecord) => Promise<void> | void;
-  onBulkSaveRecords: (records: MasterDataRecord[]) => Promise<void> | void;
+  onBulkSaveRecords: (records: MasterDataRecord[]) => Promise<boolean | void> | void;
   onDeleteRecord: (id: string) => Promise<void> | void;
   onStartNextPeriod: (category: MasterDataCategory, nextKey: string) => Promise<void> | void;
   debtors?: DebtorRecord[];
+  credentials?: PortalCredential[];
   onImportToClients?: (items: Array<{ record: MasterDataRecord; outstandingAmount: number }>) => Promise<void> | void;
 }
 
@@ -162,6 +165,7 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
   onStartNextPeriod,
   debtors = [],
   onImportToClients,
+  credentials = [],
 }) => {
   const [activeCategory, setActiveCategory] = useState<MasterDataCategory>('monthly-gst');
   const tabConfig = getTabConfig(activeCategory);
@@ -193,17 +197,7 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
     setPage(1);
   }, [activeCategory, selectedPeriod, search, constitutionFilter, itrTypeFilter]);
 
-  // Password reveal & clipboard copy feedback
-  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
-
-  const copyText = (key: string, text?: string) => {
-    if (!text) return;
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedKey(key);
-    window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
-  };
 
   // Category counts for tabs
   const tabCounts = useMemo(() => {
@@ -362,8 +356,8 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
 
     // Deduplicate touched by id
     const uniqueTouched = Array.from(new Map(touched.map((r) => [r.id, r])).values());
-    await onBulkSaveRecords(uniqueTouched);
-    setImportPreview(null);
+    const saved = await onBulkSaveRecords(uniqueTouched);
+    if (saved !== false) setImportPreview(null);
   };
 
   const handleInlineAmountChange = (
@@ -499,6 +493,7 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
       </div>
 
       {/* KPI Metrics */}
+      {SHOW_MASTER_AMOUNTS && (
       <MetricGrid className="grid-cols-2 lg:grid-cols-4">
         <Metric
           label="Active Clients"
@@ -521,6 +516,7 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
           hint={`OOP: ${formatINR(totals.oop)} · Bal: ${formatINR(totals.outstanding)}`}
         />
       </MetricGrid>
+      )}
 
       {/* Main Editable Table */}
       <input
@@ -552,9 +548,7 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
                 </option>
               ))}
             </Select>
-            <span className="text-xs text-fg-subtle ml-auto">
-              Click any amount cell to edit inline
-            </span>
+            {SHOW_MASTER_AMOUNTS && <span className="text-xs text-fg-subtle ml-auto">Click any amount to edit it</span>}
           </Toolbar>
         }
         footer={
@@ -579,13 +573,17 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
               <th>Legal Constitution</th>
               <th>Username</th>
               <th>Password</th>
-              {tabConfig.showEmail && <th>Email ID</th>}
-              {tabConfig.showReference && <th>Reference</th>}
-              {tabConfig.showNatureOfService && <th>Nature of Service</th>}
-              <th className="text-right">Prof. Fees</th>
-              <th className="text-right">Tax Payable</th>
-              <th className="text-right">OOP Expenses</th>
-              <th className="text-right">Outstanding</th>
+              {SHOW_MASTER_AMOUNTS && (
+                <>
+                  {tabConfig.showEmail && <th>Email ID</th>}
+                  {tabConfig.showReference && <th>Reference</th>}
+                  {tabConfig.showNatureOfService && <th>Nature of Service</th>}
+                  <th className="text-right">Prof. Fees</th>
+                  <th className="text-right">Tax Payable</th>
+                  <th className="text-right">OOP Expenses</th>
+                  <th className="text-right">Outstanding</th>
+                </>
+              )}
               {canEdit && <th className="text-right w-20">Actions</th>}
             </tr>
           </thead>
@@ -595,7 +593,7 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
                 <td colSpan={14} className="!h-auto py-12">
                   <EmptyState
                     icon={Database}
-                    title="No clients in this register"
+                    title="No clients in this list"
                     description={
                       search || constitutionFilter !== 'all'
                         ? 'Try clearing your search or constitution filter.'
@@ -631,7 +629,6 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
               paginatedRows.map((record, idx) => {
                 const rowNum = (page - 1) * pageSize + idx + 1;
                 const vals = getValuesForPeriod(record, selectedPeriod);
-                const isRevealed = !!revealedIds[record.id];
 
                 return (
                   <tr key={record.id}>
@@ -661,48 +658,19 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
                       {record.legalConstitution || <span className="text-fg-faint">—</span>}
                     </td>
                     <td className="whitespace-nowrap">
-                      {record.username ? (
-                        <div className="inline-flex items-center gap-1">
-                          <span className="ident text-fg">{record.username}</span>
-                          <IconButton
-                            size="sm"
-                            icon={copiedKey === `u-${record.id}` ? Check : Copy}
-                            label="Copy username"
-                            onClick={() => copyText(`u-${record.id}`, record.username)}
-                            className="h-6 w-6 text-fg-faint hover:text-fg"
-                          />
-                        </div>
-                      ) : (
-                        <span className="text-fg-faint">—</span>
-                      )}
+                      <CopyText text={record.username} label={`username for ${record.clientName}`} />
                     </td>
                     <td className="whitespace-nowrap">
-                      {record.password ? (
-                        <div className="inline-flex items-center gap-1">
-                          <span className="ident text-fg">
-                            {isRevealed ? record.password : '••••••••'}
-                          </span>
-                          <IconButton
-                            size="sm"
-                            icon={isRevealed ? EyeOff : Eye}
-                            label={isRevealed ? 'Hide password' : 'Show password'}
-                            onClick={() =>
-                              setRevealedIds((prev) => ({ ...prev, [record.id]: !prev[record.id] }))
-                            }
-                            className="h-6 w-6 text-fg-faint hover:text-fg"
-                          />
-                          <IconButton
-                            size="sm"
-                            icon={copiedKey === `p-${record.id}` ? Check : Copy}
-                            label="Copy password"
-                            onClick={() => copyText(`p-${record.id}`, record.password)}
-                            className="h-6 w-6 text-fg-faint hover:text-fg"
-                          />
-                        </div>
-                      ) : (
-                        <span className="text-fg-faint">—</span>
-                      )}
+                      <PasswordCell
+                        name={record.clientName}
+                        credential={findCredential(credentials, {
+                          category: MASTER_TO_CREDENTIAL[record.category],
+                          clientName: record.clientName,
+                          username: record.username,
+                        })}
+                      />
                     </td>
+                    {SHOW_MASTER_AMOUNTS && (<>
                     {tabConfig.showEmail && (
                       <td className="text-xs text-fg-muted whitespace-nowrap">
                         {record.email || <span className="text-fg-faint">—</span>}
@@ -750,6 +718,7 @@ export const MasterDataManager: React.FC<MasterDataManagerProps> = ({
                         return <span className="text-fg-faint">—</span>;
                       })()}
                     </td>
+                    </>)}
                     {canEdit && (
                       <td className="text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-0.5">
@@ -1051,7 +1020,7 @@ const MasterDataEntryModal: React.FC<MasterDataEntryModalProps> = ({
   );
   const [itrType, setItrType] = useState(initialRecord?.itrType || 'Other than business');
   const [username, setUsername] = useState(initialRecord?.username || '');
-  const [password, setPassword] = useState(initialRecord?.password || '');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState(initialRecord?.email || '');
   const [reference, setReference] = useState(initialRecord?.reference || '');
@@ -1069,10 +1038,8 @@ const MasterDataEntryModal: React.FC<MasterDataEntryModalProps> = ({
     if (found.email) setEmail(found.email);
     if (category === 'monthly-gst') {
       if (found.gstUsername) setUsername(found.gstUsername);
-      if (found.gstPassword) setPassword(found.gstPassword);
     } else {
       if (found.itUsername || found.pan) setUsername(found.itUsername || found.pan);
-      if (found.itPassword) setPassword(found.itPassword);
     }
     if (found.monthlyAuditFee && !fees) setFees(String(found.monthlyAuditFee));
   };
@@ -1190,13 +1157,13 @@ const MasterDataEntryModal: React.FC<MasterDataEntryModalProps> = ({
             />
           </Field>
 
-          <Field label="Portal Password">
+          <Field label="Portal Password" hint={initialRecord ? 'Leave blank to keep the saved password.' : undefined}>
             <div className="relative">
               <Input
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Portal password"
+                autoComplete="new-password"
                 className="pr-9 ident"
               />
               <button

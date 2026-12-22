@@ -33,6 +33,7 @@ export interface ActivityLog {
   category: 'Filing' | 'Payment' | 'Account' | 'Task' | 'Client' | 'Security';
 }
 
+export type WorkPriority = 'High' | 'Medium' | 'Normal';
 export type FilingStatus = 'Docs Pending' | 'In Progress' | 'Draft Ready' | 'Filed' | 'Overdue' | 'Under Review' | 'Completed';
 export type TaskCategory = 'monthly' | 'quarterly' | 'annual' | 'weekly' | 'other';
 export type ITRStatus = 'Docs Pending' | '26AS Reconciled' | 'Draft Computation' | 'Client Confirmed' | 'Filed & e-Verified';
@@ -40,7 +41,7 @@ export type EntityType = 'Private Limited' | 'LLP' | 'Partnership' | 'Proprietor
 export type DebtAgingBucket = '0-30 Days' | '31-60 Days' | '61-90 Days' | '90+ Days';
 export type DebtStatus = 'Pending' | 'Partially Paid' | 'Overdue' | 'Cleared' | 'Advance';
 
-export type TicketPriority = 'Urgent' | 'High' | 'Normal' | 'Low';
+export type TicketPriority = 'Urgent' | 'High' | 'Medium' | 'Normal' | 'Low';
 export type TicketStatus = 'Unassigned' | 'In Progress' | 'Waiting on Client' | 'Resolved';
 export type TicketCategory = 
   | 'GST & Return Query' 
@@ -116,6 +117,10 @@ export interface MonthlyTask {
   estimatedFee?: number;
   isBilled?: boolean;
   invoiceNumber?: string;
+  /** Set by hand; blank means normal. */
+  priority?: WorkPriority;
+  /** ISO date the return was marked filed. */
+  filedDate?: string;
 }
 
 export interface ITRFiling {
@@ -138,6 +143,10 @@ export interface ITRFiling {
   estimatedFee?: number;
   isBilled?: boolean;
   invoiceNumber?: string;
+  priority?: WorkPriority;
+  filedDate?: string;
+  /** True when the row is a task shown in the annual list, not a saved ITR record. */
+  fromTask?: boolean;
 }
 
 /** One month of a client's fee account. Closing = opening - received + billed. */
@@ -252,6 +261,76 @@ export interface StaffTicket {
   assignedAt?: string;
   resolvedAt?: string;
   resolutionNotes?: string;
+}
+
+export type CredentialCategory = 'income-tax' | 'gst' | 'mca' | 'traces' | 'epf-esi' | 'other';
+
+/** A saved portal login. The password itself is never part of this record. */
+export interface PortalCredential {
+  id: string;
+  category: CredentialCategory;
+  clientId?: string;
+  clientName: string;
+  /** Portal or purpose, for logins that are not one of the standard portals. */
+  label: string;
+  username: string;
+  registeredMobile: string;
+  registeredEmail: string;
+  hasPassword: boolean;
+  hasNotes: boolean;
+  updatedBy: string;
+  updatedAt: string;
+  passwordUpdatedAt?: string;
+}
+
+export interface CredentialInput {
+  id?: string;
+  category: CredentialCategory;
+  clientId?: string;
+  clientName: string;
+  label: string;
+  username: string;
+  registeredMobile: string;
+  registeredEmail: string;
+  /** Left out when unchanged. */
+  password?: string;
+  /** Left out when unchanged. */
+  notes?: string;
+}
+
+export interface CredentialAccess {
+  id: string;
+  at: string;
+  userName: string;
+  action: string;
+  clientName: string;
+  category: string;
+}
+
+export type DscTagColour = 'Red' | 'Orange' | 'Yellow' | 'Green' | 'Blue' | 'Purple' | 'Pink' | 'Brown' | 'Black' | 'White' | '';
+export type DscLocation = 'In office' | 'With client' | 'With staff';
+
+/** A digital signature (USB token) kept for a client. */
+export interface DscRecord {
+  id: string;
+  clientId?: string;
+  clientName: string;
+  holderName: string;
+  holderPhone: string;
+  tokenType: string;
+  tokenSerial: string;
+  tagColour: DscTagColour;
+  tagLabel: string;
+  certificateType: string;
+  issuedBy: string;
+  validFrom: string;
+  validTill: string;
+  location: DscLocation;
+  /** Who has it when it is not in the office. */
+  heldBy: string;
+  movedOn: string;
+  notes: string;
+  updatedAt?: string;
 }
 
 export interface CloudIntegration {

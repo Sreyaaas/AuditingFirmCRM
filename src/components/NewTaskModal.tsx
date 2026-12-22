@@ -2,7 +2,16 @@ import React, { useState } from 'react';
 import { ListChecks, Briefcase, UserPlus } from 'lucide-react';
 import { NewClientModal } from './NewClientModal';
 import { Button, Field, Input, Modal, Select, Tabs, Textarea } from './ui';
-import { Client, MonthlyTask, StaffMember, FilingStatus, TaskCategory } from '../types/crm';
+import { Client, MonthlyTask, StaffMember, FilingStatus, TaskCategory, WorkPriority } from '../types/crm';
+import { IMPORT_SERVICES } from '../config/services';
+import { SHOW_OWNER } from '../config/features';
+import { useFeeAccess } from '../utils/feeAccess';
+import { currentFyRange, localIsoDate } from '../utils/date';
+import { currentMonthKey } from '../utils/debtors';
+import { financialYearOfPeriod, lastEndedQuarter, monthKeyToPeriod, quartersOfYear } from '../utils/period';
+import { DueDays, defaultDueDate } from '../utils/workImport';
+import { daysUntil } from '../utils/work';
+import { PriorityField } from './ComplianceDialogs';
 
 interface NewTaskModalProps {
   isOpen: boolean;
@@ -13,6 +22,7 @@ interface NewTaskModalProps {
   initialCategory?: TaskCategory;
   initialService?: string;
   lockCategory?: boolean;
+  dueDays?: DueDays;
   onAddTask: (task: MonthlyTask) => void;
   /** When given, a client can be added from inside this form without leaving it. */
   onAddClient?: (newClient: Client, initialOutstanding?: number) => Promise<Client | void> | Client | void;
@@ -28,36 +38,8 @@ const CATEGORY_OPTIONS: { value: TaskCategory; label: string }[] = [
 ];
 
 const SERVICES_BY_CATEGORY: Record<TaskCategory, string[]> = {
-  monthly: [
-    'GST (GSTR-1 / 3B)',
-    'TDS Payment',
-    'PF Filing',
-    'ESI Filing',
-    'Accounting & Bookkeeping',
-    'Monthly MIS Report',
-  ],
-  quarterly: [
-    'GST (QRMP / CMP-08)',
-    'TDS Return (24Q - Salary)',
-    'TDS Return (26Q - Non-Salary)',
-    'TDS Return (27Q)',
-  ],
-  annual: [
-    'ITR - Individual',
-    'ITR - Business',
-    'ITR - Tax Audit',
-    'ITR - Company',
-    'Tax Audit (3CA/3CB-3CD)',
-    'Statutory Audit',
-    'GSTR-9',
-    'GSTR-9C',
-    'ROC (AOC-4 & MGT-7)',
-    'ROC (DPT-3)',
-  ],
-  weekly: [
-    'Weekly Bookkeeping',
-    'Cash & Bank Verification',
-  ],
+  ...IMPORT_SERVICES,
+  weekly: ['Weekly Bookkeeping', 'Cash & Bank Verification'],
   other: [],
 };
 
@@ -67,6 +49,17 @@ const fyLabel = (startYear: number) => `${startYear}-${String((startYear + 1) % 
 const CURRENT_FY_START = fyStartYear(new Date());
 /** The current year first, then the five before it (back to 2021-22 in FY 2026-27). */
 const FINANCIAL_YEARS = Array.from({ length: 6 }, (_, i) => (i === 0 ? `${fyLabel(CURRENT_FY_START)} (Current)` : fyLabel(CURRENT_FY_START - i)));
+
+/** Periods offered for each kind of return: next month back a year, eight quarters, six years. */
+const PERIODS: Record<'monthly' | 'quarterly' | 'annual', string[]> = {
+  monthly: Array.from({ length: 14 }, (_, i) => {
+    const [y, m] = currentMonthKey().split('-').map(Number);
+    const d = new Date(y, m - i, 1);
+    return monthKeyToPeriod(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }),
+  quarterly: [...quartersOfYear(currentFyRange().fy), ...quartersOfYear(currentFyRange().prevFy)],
+  annual: Array.from({ length: 6 }, (_, i) => `FY ${fyLabel(CURRENT_FY_START - i)}`),
+};
 
 const findMatchingService = (cat: TaskCategory, service?: string): string => {
   const list = SERVICES_BY_CATEGORY[cat] || [];
@@ -106,12 +99,13 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
   initialCategory = 'monthly',
   initialService,
   lockCategory = false,
+  dueDays = { gstr1: 11, gstr3b: 20, tds: 7 },
   onAddTask,
   onAddClient,
   entityTypes = [],
 }) => {
   const today = new Date();
-  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const showFees = useFeeAccess();
 
   const resolvedInitialService = findMatchingService(initialCategory, initialService);
 
@@ -119,7 +113,7 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
   const [clientId, setClientId] = useState('');
   const [gstin, setGstin] = useState('');
   const [phone, setPhone] = useState('');
-  const [assignedStaffId, setAssignedStaffId] = useState(staffList[0]?.id || '');
+  const [assignedStaffId, setAssignedStaffId] = useState(SHOW_OWNER ? staffList[0]?.id || '' : '');
   const [financialYear, setFinancialYear] = useState(FINANCIAL_YEARS[0]);
   const [filingType, setFilingType] = useState<string>(resolvedInitialService);
   const [assignmentTitle, setAssignmentTitle] = useState('');
@@ -146,61 +140,46 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
   };
 
   const getModalDescription = () => {
-    if (category === 'other') return 'Create specialized assignments, deeds, or secretarial engagements.';
+    if (category === 'other') return 'One-off work such as a deed, an incorporation or a registration.';
     if (category === 'quarterly') return 'Create quarterly GST (QRMP/CMP-08) and TDS return tasks.';
     if (category === 'annual') return 'Create annual filings, tax/statutory audits, or ROC compliance.';
     if (category === 'monthly') return 'Create monthly GST, TDS, payroll returns, or bookkeeping tasks.';
     return 'Create tasks and assignments for the firm.';
   };
 
-  const getDefaultDueDate = (cat: TaskCategory, service: string) => {
-    const y = today.getFullYear();
-    const m = today.getMonth();
-    if (cat === 'monthly') {
-      if (service.includes('TDS Payment')) return iso(new Date(y, m, 7));
-      return iso(new Date(y, m, 20));
-    }
-    if (cat === 'quarterly') {
-      return iso(new Date(y, m + 2, 0));
-    }
-    if (cat === 'annual') {
-      if (service.includes('Audit')) return iso(new Date(y, 9, 31)); // 31 Oct
-      return iso(new Date(y, 6, 31)); // 31 July
-    }
-    if (cat === 'weekly') {
-      return iso(new Date(today.getTime() + 7 * 86400000));
-    }
-    return iso(new Date(today.getTime() + 14 * 86400000));
-  };
+  const getDefaultDueDate = (cat: TaskCategory, service: string, forPeriod: string) =>
+    cat === 'weekly' || cat === 'other'
+      ? localIsoDate(new Date(today.getTime() + (cat === 'weekly' ? 7 : 14) * 86400000))
+      : defaultDueDate(service, cat, forPeriod, dueDays);
 
   const getDefaultPeriod = (cat: TaskCategory) => {
-    const prevMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    if (cat === 'monthly') return prevMonth.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
-    if (cat === 'quarterly') {
-      // The quarter just ended (returns are filed for the previous quarter).
-      const q = new Date(today.getFullYear(), today.getMonth() - 3, 1);
-      const names = ['Q4 (Jan-Mar)', 'Q1 (Apr-Jun)', 'Q2 (Jul-Sep)', 'Q3 (Oct-Dec)'];
-      return names[Math.floor(q.getMonth() / 3)];
-    }
+    if (cat === 'monthly') return PERIODS.monthly[2]; // last month: the returns being filed now
+    if (cat === 'quarterly') return lastEndedQuarter();
     if (cat === 'annual') return `FY ${fyLabel(CURRENT_FY_START - 1)}`;
     if (cat === 'weekly') return `Week ${Math.ceil(today.getDate() / 7)} (${today.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })})`;
     return `FY ${fyLabel(CURRENT_FY_START)}`;
   };
 
   const [period, setPeriod] = useState(getDefaultPeriod(initialCategory));
-  const [dueDate, setDueDate] = useState(() => getDefaultDueDate(initialCategory, resolvedInitialService));
+  const [dueDate, setDueDate] = useState(() => getDefaultDueDate(initialCategory, resolvedInitialService, getDefaultPeriod(initialCategory)));
+  const [priority, setPriority] = useState<WorkPriority>('Normal');
 
   const handleCategoryChange = (newCat: TaskCategory) => {
     setCategory(newCat);
     const newService = SERVICES_BY_CATEGORY[newCat][0] || '';
     setFilingType(newService);
     setPeriod(getDefaultPeriod(newCat));
-    setDueDate(getDefaultDueDate(newCat, newService));
+    setDueDate(getDefaultDueDate(newCat, newService, getDefaultPeriod(newCat)));
   };
 
   const handleServiceChange = (service: string) => {
     setFilingType(service);
-    setDueDate(getDefaultDueDate(category, service));
+    setDueDate(getDefaultDueDate(category, service, period));
+  };
+
+  const handlePeriodChange = (next: string) => {
+    setPeriod(next);
+    setDueDate(getDefaultDueDate(category, filingType, next));
   };
 
   const chooseClient = (id: string) => {
@@ -221,11 +200,9 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
     const client = clientOptions.find((c) => c.id === clientId);
     if (!client) return;
 
-    const [y, m, d] = dueDate.split('-').map(Number);
-    const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-    const daysRemaining = Math.round((new Date(y, m - 1, d).getTime() - startOfToday.getTime()) / 86400000);
+    const daysRemaining = daysUntil(dueDate);
 
-    const cleanFY = financialYear.replace(' (Current)', '').trim();
+    const cleanFY = financialYearOfPeriod(period) || financialYear.replace(' (Current)', '').trim();
     const finalTitle = category === 'other' ? (assignmentTitle.trim() || 'Ad-hoc Assignment') : filingType;
 
     const newTask: MonthlyTask = {
@@ -241,12 +218,13 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
       estimatedFee: Number(estimatedFee) || undefined,
       period,
       assignedStaffId,
+      priority: priority === 'Normal' ? undefined : priority,
       status,
       dueDate,
       daysRemaining,
       phone,
       notes: notes.trim() || undefined,
-      lastUpdated: 'Just now',
+      lastUpdated: localIsoDate(),
       docsReceived: status !== 'Docs Pending',
       taxPayable: 0,
     };
@@ -318,15 +296,15 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
           <Field label="GSTIN" hint="Optional — leave blank if the client is not registered">
             <Input value={gstin} onChange={(e) => setGstin(e.target.value)} className="font-mono uppercase" placeholder="32AAAAA0000A1Z5" />
           </Field>
-          <Field label="WhatsApp phone number" required>
-            <Input required value={phone} onChange={(e) => setPhone(e.target.value)} className="font-mono" placeholder="10-digit mobile" />
+          <Field label="WhatsApp phone number">
+            <Input value={phone} onChange={(e) => setPhone(e.target.value)} className="font-mono" placeholder="10-digit mobile" />
           </Field>
         </div>
 
         {/* Dynamic Fields Based on Category */}
         {category === 'other' ? (
           <>
-            <Field label="Assignment Title" required hint="Specialized assignment, incorporation, or secretarial work.">
+            <Field label="Assignment Title" required >
               <Input
                 required
                 value={assignmentTitle}
@@ -359,29 +337,41 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
               </Select>
             </Field>
 
-            <Field label="Period / Month" required>
-              <Input value={period} onChange={(e) => setPeriod(e.target.value)} placeholder="e.g. October 2026" />
+            <Field label={category === 'quarterly' ? 'Quarter' : category === 'annual' ? 'Year of the return' : 'Month'} required>
+              {category === 'weekly' ? (
+                <Input required value={period} onChange={(e) => setPeriod(e.target.value)} />
+              ) : (
+                <Select value={period} onChange={(e) => handlePeriodChange(e.target.value)}>
+                  {PERIODS[category].map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </Select>
+              )}
             </Field>
           </div>
         )}
 
         {/* FY, Due Date & Estimated Fee */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <Field label="Financial Year" required hint="Current year and the five before it">
-            <Select value={financialYear} onChange={(e) => setFinancialYear(e.target.value)}>
-              {FINANCIAL_YEARS.map((fy) => (
-                <option key={fy} value={fy}>
-                  {fy}
-                </option>
-              ))}
-            </Select>
-          </Field>
+          {(category === 'other' || category === 'weekly') && (
+            <Field label="Financial Year" required>
+              <Select value={financialYear} onChange={(e) => setFinancialYear(e.target.value)}>
+                {FINANCIAL_YEARS.map((fy) => (
+                  <option key={fy} value={fy}>
+                    {fy}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
 
           <Field label="Due date" required>
             <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="num" required />
           </Field>
 
-          <Field label="Estimated Fee (₹)">
+          {showFees && <Field label="Estimated Fee (₹)">
             <Input
               type="number"
               min="0"
@@ -390,12 +380,13 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
               onChange={(e) => setEstimatedFee(e.target.value ? Number(e.target.value) : '')}
               className="font-mono num"
             />
-          </Field>
+          </Field>}
         </div>
 
-        {/* Owner & Status */}
+        {/* Priority, owner & status */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Field label="Assigned Owner">
+          <PriorityField value={priority} onChange={setPriority} />
+          {SHOW_OWNER && <Field label="Assigned Owner">
             <Select value={assignedStaffId} onChange={(e) => setAssignedStaffId(e.target.value)}>
               {staffList.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -403,7 +394,7 @@ const NewTaskModalForm: React.FC<NewTaskModalProps> = ({
                 </option>
               ))}
             </Select>
-          </Field>
+          </Field>}
 
           <Field label="Status">
             <Select value={status} onChange={(e) => setStatus(e.target.value as FilingStatus)}>

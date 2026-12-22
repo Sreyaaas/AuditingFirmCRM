@@ -36,6 +36,8 @@ const TAB_TITLES: Record<string, string> = {
   clients: 'Clients',
   'master-data': 'Master Data',
   debtors: 'Debtors',
+  passwords: 'Password Manager',
+  dsc: 'DSC Tracker',
   staff: 'Calls & Tickets',
   employees: 'Team',
   activity: 'Audit Trail',

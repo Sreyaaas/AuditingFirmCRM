@@ -1,6 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import { ExternalLink, Copy, Check, MessageSquare, ReceiptText, Pencil, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
-import { Client, MonthlyTask, ITRFiling, StaffMember, StaffTicket, DebtorRecord, OfficeBillingEntry } from '../types/crm';
+import { Client, MonthlyTask, ITRFiling, StaffMember, StaffTicket, DebtorRecord, OfficeBillingEntry, PortalCredential } from '../types/crm';
+import { CREDENTIAL_TABS, credentialLabel } from '../utils/credentials';
+import { CopyText, PasswordCell } from './PasswordCell';
+import { useFeeAccess } from '../utils/feeAccess';
 import { FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
 import { Avatar, Badge, Button, DescriptionList, EmptyState, Modal, SearchInput, Segmented, Tabs, cn, formatDate, formatINR, statusTone } from './ui';
 import { getClientPhoneOptions, cleanWhatsAppPhone, PhoneRecipientOption } from '../utils/whatsapp';
@@ -19,6 +22,7 @@ interface ClientDetailDrawerProps {
   tickets?: StaffTicket[];
   staffList?: StaffMember[];
   billings?: OfficeBillingEntry[];
+  credentials?: PortalCredential[];
   canEditFees?: boolean;
   onOpenWhatsApp: (taskOrItrOrClient: any, targetPhone?: string, forceGroup?: boolean) => void;
   onGenerateInvoice?: (client: Client) => void;
@@ -59,6 +63,7 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
   tickets = [],
   staffList = [],
   billings = [],
+  credentials = [],
   canEditFees = false,
   onOpenWhatsApp,
   onGenerateInvoice,
@@ -67,17 +72,14 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
   onRecordDebtorPayment,
   onReceiveInvoicePayment,
 }) => {
+  const showFees = useFeeAccess();
   const [activeTab, setActiveTab] = useState<'profile' | 'compliance' | 'billings' | 'onedrive' | 'tickets'>('profile');
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [unmaskedPasswords, setUnmaskedPasswords] = useState<{ [key: string]: boolean }>({});
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isRecipientPickerOpen, setIsRecipientPickerOpen] = useState(false);
   const [paymentTarget, setPaymentTarget] = useState<OfficeBillingEntry | null>(null);
   const [payDebtorAccount, setPayDebtorAccount] = useState(false);
 
-  // Never keep unmasked portal passwords open when switching to a different client
   React.useEffect(() => {
-    setUnmaskedPasswords({});
     setActiveTab('profile');
   }, [client?.id, isOpen]);
 
@@ -93,18 +95,10 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
     }
   };
 
-  const togglePasswordVisibility = (key: string) => {
-    setUnmaskedPasswords((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
-
-  const copyToClipboard = (text: string, key: string) => {
-    if (!text) return;
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 2000);
-  };
-
   if (!isOpen || !client) return null;
+
+  const names = [client.tradeName, client.name].map((n) => (n || '').trim().toLowerCase()).filter(Boolean);
+  const logins = credentials.filter((c) => (c.clientId ? c.clientId === client.id : names.includes(c.clientName.trim().toLowerCase())));
 
   const clientTickets = tickets.filter((t) => t.clientId === client.id);
 
@@ -194,8 +188,8 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
           onChange={setActiveTab}
           options={[
             { value: 'profile', label: 'Profile' },
-            { value: 'compliance', label: 'Filings & fees' },
-            { value: 'billings', label: 'Bill records', count: clientBillings.length || undefined },
+            { value: 'compliance', label: showFees ? 'Filings & fees' : 'Filings' },
+            ...(showFees ? [{ value: 'billings' as const, label: 'Bill records', count: clientBillings.length || undefined }] : []),
             { value: 'onedrive', label: 'Documents' },
             { value: 'tickets', label: 'Calls', count: clientTickets.length || undefined },
           ]}
@@ -437,250 +431,63 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
                 )
               }
             >
-              Portal Access Vault
+              Portal logins
             </SectionTitle>
-
-            <div className="border border-line rounded-[6px] overflow-hidden bg-surface divide-y divide-line">
-              {/* GST Portal */}
-              <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-hover/50 transition-colors">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-fg">GST Portal</span>
-                    <Badge tone="info">Goods & Services Tax</Badge>
-                  </div>
-                  <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div>
-                      <span className="text-fg-subtle text-2xs block">User ID / GSTIN</span>
-                      <div className="mt-0.5 flex items-center gap-1.5 font-mono text-fg">
-                        <span>{client.gstUsername || client.gstin || '—'}</span>
-                        {(client.gstUsername || client.gstin) && (
-                          <button
-                            type="button"
-                            onClick={() => copyToClipboard(client.gstUsername || client.gstin, 'gst_user')}
-                            className="text-fg-faint hover:text-fg transition-colors cursor-pointer"
-                            title="Copy username"
-                          >
-                            {copiedKey === 'gst_user' ? (
-                              <Check className="w-3.5 h-3.5 text-success" />
+            {logins.length === 0 ? (
+              <p className="text-sm text-fg-subtle">No logins saved for this client. Add them in the Password Manager.</p>
+            ) : (
+              <div className="border border-line rounded-[6px] overflow-hidden">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Portal</th>
+                      <th>Username</th>
+                      <th>Password</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {logins.map((l) => {
+                      const portal = CREDENTIAL_TABS.find((t) => t.id === l.category);
+                      return (
+                        <tr key={l.id}>
+                          <td className="whitespace-nowrap">
+                            {portal?.url ? (
+                              <a href={portal.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 font-medium text-fg hover:text-accent" title={`Open the ${portal.label} site`}>
+                                {portal.label}
+                                <ExternalLink className="w-3 h-3 text-fg-subtle" />
+                              </a>
                             ) : (
-                              <Copy className="w-3.5 h-3.5" />
+                              <span className="font-medium text-fg">{credentialLabel(l.category)}</span>
                             )}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-fg-subtle text-2xs block">Password</span>
-                      <div className="mt-0.5 flex items-center gap-1.5 font-mono text-fg">
-                        <span>
-                          {client.gstPassword
-                            ? unmaskedPasswords['gst']
-                              ? client.gstPassword
-                              : '••••••••'
-                            : '—'}
-                        </span>
-                        {client.gstPassword && (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => togglePasswordVisibility('gst')}
-                              className="text-fg-faint hover:text-fg transition-colors cursor-pointer"
-                              title={unmaskedPasswords['gst'] ? 'Hide password' : 'Show password'}
-                            >
-                              {unmaskedPasswords['gst'] ? (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => copyToClipboard(client.gstPassword || '', 'gst_pwd')}
-                              className="text-fg-faint hover:text-fg transition-colors cursor-pointer"
-                              title="Copy password"
-                            >
-                              {copiedKey === 'gst_pwd' ? (
-                                <Check className="w-3.5 h-3.5 text-success" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div className="sm:self-center">
-                  <a
-                    href="https://services.gst.gov.in/services/login"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline py-1 px-2.5 rounded-[4px] border border-line bg-subtle hover:bg-hover transition-colors"
-                  >
-                    Open GST Portal
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
+                            {l.label && <span className="ml-2 text-xs text-fg-subtle">{l.label}</span>}
+                          </td>
+                          <td className="whitespace-nowrap">
+                            <CopyText text={l.username} label="username" />
+                          </td>
+                          <td className="whitespace-nowrap">
+                            <PasswordCell credential={l} name={`${client.tradeName} ${credentialLabel(l.category)}`} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-
-              {/* Income Tax Portal */}
-              <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-hover/50 transition-colors">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-fg">Income Tax e-Filing</span>
-                    <Badge tone="neutral">ITD Portal</Badge>
-                  </div>
-                  <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div>
-                      <span className="text-fg-subtle text-2xs block">User ID / PAN</span>
-                      <div className="mt-0.5 flex items-center gap-1.5 font-mono text-fg">
-                        <span>{client.itUsername || client.pan || '—'}</span>
-                        {(client.itUsername || client.pan) && (
-                          <button
-                            type="button"
-                            onClick={() => copyToClipboard(client.itUsername || client.pan, 'it_user')}
-                            className="text-fg-faint hover:text-fg transition-colors cursor-pointer"
-                            title="Copy username"
-                          >
-                            {copiedKey === 'it_user' ? (
-                              <Check className="w-3.5 h-3.5 text-success" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-fg-subtle text-2xs block">Password</span>
-                      <div className="mt-0.5 flex items-center gap-1.5 font-mono text-fg">
-                        <span>
-                          {client.itPassword
-                            ? unmaskedPasswords['it']
-                              ? client.itPassword
-                              : '••••••••'
-                            : '—'}
-                        </span>
-                        {client.itPassword && (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => togglePasswordVisibility('it')}
-                              className="text-fg-faint hover:text-fg transition-colors cursor-pointer"
-                              title={unmaskedPasswords['it'] ? 'Hide password' : 'Show password'}
-                            >
-                              {unmaskedPasswords['it'] ? (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => copyToClipboard(client.itPassword || '', 'it_pwd')}
-                              className="text-fg-faint hover:text-fg transition-colors cursor-pointer"
-                              title="Copy password"
-                            >
-                              {copiedKey === 'it_pwd' ? (
-                                <Check className="w-3.5 h-3.5 text-success" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div className="sm:self-center">
-                  <a
-                    href="https://eportal.incometax.gov.in/iec/foservices/#/login"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline py-1 px-2.5 rounded-[4px] border border-line bg-subtle hover:bg-hover transition-colors"
-                  >
-                    Open IT Portal
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-              </div>
-
-              {/* TRACES (if password configured) */}
-              {client.tracesPassword && (
-                <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-hover/50 transition-colors">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-fg">TRACES TDS Portal</span>
-                      <Badge tone="neutral">TDS / Form 16</Badge>
-                    </div>
-                    <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      <div>
-                        <span className="text-fg-subtle text-2xs block">User ID / TAN</span>
-                        <span className="mt-0.5 block font-mono text-fg">{client.pan || client.tradeName}</span>
-                      </div>
-                      <div>
-                        <span className="text-fg-subtle text-2xs block">Password</span>
-                        <div className="mt-0.5 flex items-center gap-1.5 font-mono text-fg">
-                          <span>
-                            {unmaskedPasswords['traces'] ? client.tracesPassword : '••••••••'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => togglePasswordVisibility('traces')}
-                            className="text-fg-faint hover:text-fg transition-colors cursor-pointer"
-                            title={unmaskedPasswords['traces'] ? 'Hide password' : 'Show password'}
-                          >
-                            {unmaskedPasswords['traces'] ? (
-                              <EyeOff className="w-3.5 h-3.5" />
-                            ) : (
-                              <Eye className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => copyToClipboard(client.tracesPassword || '', 'traces_pwd')}
-                            className="text-fg-faint hover:text-fg transition-colors cursor-pointer"
-                            title="Copy password"
-                          >
-                            {copiedKey === 'traces_pwd' ? (
-                              <Check className="w-3.5 h-3.5 text-success" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="sm:self-center">
-                    <a
-                      href="https://contents.tdscpc.gov.in/"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline py-1 px-2.5 rounded-[4px] border border-line bg-subtle hover:bg-hover transition-colors"
-                    >
-                      Open TRACES
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                </div>
-              )}
-            </div>
+            )}
           </section>
 
           <section className="pt-5 border-t border-line">
-            <SectionTitle>Work & fees</SectionTitle>
+            <SectionTitle>{showFees ? 'Work & fees' : 'Work'}</SectionTitle>
             <dl className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-4">
               <div className="min-w-0">
                 <dt className="eyebrow">Owner</dt>
                 <dd className="mt-1 flex items-center gap-2">
                   {staff && <Avatar initials={staff.initials} seed={staff.name} size="xs" />}
-                  <span className="text-sm text-fg">{staff?.name || 'Ameen'}</span>
+                  <span className="text-sm text-fg">{staff?.name || '—'}</span>
                 </dd>
-                <dd className="text-xs text-fg-subtle mt-0.5 truncate">{staff?.role || 'Partner & Senior Practitioner'}</dd>
+                <dd className="text-xs text-fg-subtle mt-0.5 truncate">{staff?.role || 'Not assigned'}</dd>
               </div>
+              {showFees && (<>
               <div>
                 <dt className="eyebrow">Monthly fee</dt>
                 <dd className="mt-1 num text-sm text-fg">{formatINR(client.monthlyAuditFee)}</dd>
@@ -712,10 +519,11 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
                   )}
                 </dd>
               </div>
+              </>)}
             </dl>
           </section>
 
-          <section className="pt-5 border-t border-line">
+          {showFees && <section className="pt-5 border-t border-line">
             <SectionTitle
               right={
                 <div className="flex items-center gap-2">
@@ -836,7 +644,7 @@ export const ClientDetailDrawer: React.FC<ClientDetailDrawerProps> = ({
                 </table>
               </div>
             )}
-          </section>
+          </section>}
         </div>
       )}
 

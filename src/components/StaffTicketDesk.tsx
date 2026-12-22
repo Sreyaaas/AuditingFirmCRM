@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import { Plus, MessageSquare, Check, PhoneCall, Trash2, Pencil } from 'lucide-react';
 import { StaffTicket, StaffMember, TicketStatus, TicketPriority, TicketCategory } from '../types/crm';
-import { Avatar, Badge, Button, Card, ConfirmDialog, EmptyState, Field, IconButton, Input, Modal, Metric, MetricGrid, PageHeader, SearchInput, Segmented, Select, Textarea, Toolbar, Tone } from './ui';
+import { byPriorityThenDue, isDone, isOpen } from '../utils/work';
+import { PriorityPicker } from './Priority';
+import { Avatar, Badge, Button, Card, ConfirmDialog, EmptyState, Field, IconButton, Input, Modal, PageHeader, SearchInput, Segmented, Select, Textarea, Toolbar, Tone } from './ui';
 
 interface StaffTicketDeskProps {
   tickets: StaffTicket[];
   staffList: StaffMember[];
   selectedStaffId: string | null;
+  currentStaffId?: string | null;
   onAssignToStaff: (ticketId: string, staffId: string) => void;
   onUpdateStatus: (ticketId: string, newStatus: TicketStatus, notes?: string) => void;
   /** Administrators only. */
@@ -21,6 +24,7 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
   tickets,
   staffList,
   selectedStaffId,
+  currentStaffId,
   onAssignToStaff,
   onUpdateStatus,
   onDelete,
@@ -29,7 +33,7 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
   onOpenWhatsAppForTicket,
   onSelectClient,
 }) => {
-  const [filterTab, setFilterTab] = useState<string>('all');
+  const [filterTab, setFilterTab] = useState<string>('open');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [resolvingTicketId, setResolvingTicketId] = useState<string | null>(null);
@@ -37,12 +41,13 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
   const [confirmDelete, setConfirmDelete] = useState<StaffTicket | null>(null);
   const [editTicket, setEditTicket] = useState<StaffTicket | null>(null);
 
+  // "Assign to Me" means the person signed in, not whoever is first in the staff list.
+  const me = selectedStaffId || currentStaffId || staffList[0]?.id || '';
   const activeStaff = selectedStaffId ? staffList.find((s) => s.id === selectedStaffId) : null;
 
+  // Open calls first, most urgent on top. Calls keep their newest-first order within a priority.
   const filteredTickets = tickets.filter((ticket) => {
-    if (selectedStaffId && filterTab === 'my-tickets' && ticket.assignedStaffId !== selectedStaffId) {
-      return false;
-    }
+    if (filterTab === 'open' && isDone(ticket.status)) return false;
     if (filterTab === 'unassigned' && ticket.status !== 'Unassigned') return false;
     if (filterTab === 'in-progress' && ticket.status !== 'In Progress') return false;
     if (filterTab === 'waiting' && ticket.status !== 'Waiting on Client') return false;
@@ -61,7 +66,7 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
       );
     }
     return true;
-  });
+  }).sort((a, b) => Number(isDone(a.status)) - Number(isDone(b.status)) || byPriorityThenDue({ priority: a.priority }, { priority: b.priority }));
 
   const getStaff = (id: string | null) => {
     if (!id) return null;
@@ -99,13 +104,6 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
         }
       />
 
-      <MetricGrid className="grid-cols-2 lg:grid-cols-4">
-        <Metric label="Total calls" value={tickets.length} onClick={() => setFilterTab('all')} />
-        <Metric label="Unassigned" value={unassignedCount} tone={unassignedCount ? 'warning' : undefined} hint="Needs an owner" onClick={() => setFilterTab('unassigned')} />
-        <Metric label="In progress" value={inProgressCount} tone="info" onClick={() => setFilterTab('in-progress')} />
-        <Metric label="Resolved" value={resolvedCount} tone="success" onClick={() => setFilterTab('resolved')} />
-      </MetricGrid>
-
       <Card className="overflow-hidden">
         <Toolbar className="justify-between">
           <Segmented
@@ -113,11 +111,12 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
             value={filterTab}
             onChange={setFilterTab}
             options={[
-              { value: 'all', label: 'All', count: tickets.length },
+              { value: 'open', label: 'Open', count: tickets.filter((t) => isOpen(t.status)).length },
               { value: 'unassigned', label: 'Unassigned', count: unassignedCount },
               { value: 'in-progress', label: 'In progress', count: inProgressCount },
               { value: 'waiting', label: 'Waiting', count: waitingCount },
               { value: 'resolved', label: 'Resolved', count: resolvedCount },
+              { value: 'all', label: 'All', count: tickets.length },
             ]}
           />
           <div className="flex items-center gap-2">
@@ -141,7 +140,7 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
         </Toolbar>
 
         {filteredTickets.length === 0 ? (
-          <EmptyState icon={PhoneCall} title="No calls match these filters" description="Logged calls will appear here with their owner and status." />
+          <EmptyState icon={PhoneCall} title={filterTab === 'open' && !searchQuery && categoryFilter === 'all' ? 'No open calls' : 'No calls match these filters'} description="Logged calls appear here with their owner and status." />
         ) : (
           <ul className="divide-y divide-line">
             {filteredTickets.map((ticket) => {
@@ -157,6 +156,14 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="ident text-fg-subtle">{ticket.ticketNo}</span>
                         <span className="text-sm font-medium text-fg">{ticket.subject}</span>
+                        {onEditTicket && (
+                          <PriorityPicker
+                            priority={ticket.priority}
+                            options={TICKET_PRIORITIES}
+                            label={ticket.ticketNo}
+                            onChange={(p) => onEditTicket({ ...ticket, priority: p as TicketPriority })}
+                          />
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 flex-wrap mt-1 text-xs text-fg-subtle">
                         <button onClick={() => onSelectClient(ticket.clientId)} className="text-fg-muted hover:text-fg hover:underline underline-offset-2">
@@ -214,7 +221,7 @@ export const StaffTicketDesk: React.FC<StaffTicketDeskProps> = ({
 
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {isUnassigned ? (
-                        <Button size="sm" onClick={() => onAssignToStaff(ticket.id, selectedStaffId || staffList[0].id)}>
+                        <Button size="sm" onClick={() => onAssignToStaff(ticket.id, me)}>
                           Assign to {activeStaff ? activeStaff.name.split(' ')[0] : 'Me'}
                         </Button>
                       ) : (
@@ -283,7 +290,7 @@ const TICKET_CATEGORIES: TicketCategory[] = [
   'DSC & Portal Access',
   'General Inquiry',
 ];
-const TICKET_PRIORITIES: TicketPriority[] = ['Urgent', 'High', 'Normal', 'Low'];
+const TICKET_PRIORITIES: TicketPriority[] = ['Urgent', 'High', 'Medium', 'Normal', 'Low'];
 
 const EditTicketModal: React.FC<{
   ticket: StaffTicket;

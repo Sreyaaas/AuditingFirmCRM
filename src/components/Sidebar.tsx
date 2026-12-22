@@ -12,6 +12,8 @@ import {
   Wallet,
   ReceiptText,
   PhoneCall,
+  KeyRound,
+  Usb,
   Users,
   History,
   Settings2,
@@ -39,6 +41,8 @@ interface SidebarProps {
   invoicesCount?: number;
   gstOverdueCount?: number;
   unassignedTicketsCount?: number;
+  /** DSCs that have expired or expire within 30 days. */
+  dscExpiringCount?: number;
   /** Admins, and staff granted fee access, see Debtors. */
   canViewFees?: boolean;
   isMobileOpen?: boolean;
@@ -124,6 +128,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   invoicesCount,
   gstOverdueCount = 0,
   unassignedTicketsCount = 0,
+  dscExpiringCount = 0,
   canViewFees = true,
   isMobileOpen = false,
   onCloseMobile,
@@ -181,12 +186,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const relationships: NavItem[] = [
     { id: 'clients', label: 'Clients', icon: Building2, count: totalClientsCount },
     { id: 'master-data', label: 'Master Data', icon: Database },
-    { id: 'invoices', label: 'Invoices', icon: ReceiptText, count: invoicesCount },
     ...(canViewFees
       ? [
+          { id: 'invoices', label: 'Invoices', icon: ReceiptText, count: invoicesCount },
           { id: 'debtors', label: 'Debtors', icon: Wallet, count: debtorsCount },
         ]
       : []),
+    { id: 'passwords', label: 'Password Manager', icon: KeyRound },
+    { id: 'dsc', label: 'DSC Tracker', icon: Usb, alert: dscExpiringCount || null },
     { id: 'staff', label: 'Calls & Tickets', icon: PhoneCall, alert: unassignedTicketsCount || null },
   ];
 

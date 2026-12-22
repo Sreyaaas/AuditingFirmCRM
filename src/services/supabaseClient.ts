@@ -30,7 +30,25 @@ try {
   /* storage unavailable */
 }
 
+/** Counts saves to the database, so a background refresh never overwrites something just changed. */
+export const writeActivity = { started: 0, inFlight: 0 };
+
+const countingFetch: typeof fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  const method = (init?.method || 'GET').toUpperCase();
+  const isWrite = url.includes('/rest/v1/') && method !== 'GET' && method !== 'HEAD';
+  if (!isWrite) return fetch(input, init);
+  writeActivity.started += 1;
+  writeActivity.inFlight += 1;
+  try {
+    return await fetch(input, init);
+  } finally {
+    writeActivity.inFlight -= 1;
+  }
+};
+
 export const supabase: SupabaseClient = createClient(config.url, config.anonKey, {
+  global: { fetch: countingFetch },
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
 

@@ -12,6 +12,8 @@ import { ClientDirectory } from './components/ClientDirectory';
 import { DebtorsManager } from './components/DebtorsManager';
 import { GSTComplianceTracker } from './components/GSTComplianceTracker';
 import { StaffWorkloadView } from './components/StaffWorkloadView';
+import { SHOW_OWNER } from './config/features';
+import { FeeAccess } from './utils/feeAccess';
 import { StaffTicketDesk } from './components/StaffTicketDesk';
 import { EmployeeManagement } from './components/EmployeeManagement';
 import { ActivityHistory } from './components/ActivityHistory';
@@ -53,10 +55,12 @@ import {
   deleteTicketFromDb,
   deleteDebtorFromDb,
   fetchItrFilingsFromDb,
-  saveItrFilingToDb,
   updateItrFilingStatusInDb,
   fetchDebtorsFromDb,
-  saveDebtorToDb,
+  saveDebtorToDb as saveDebtorRow,
+  saveTasksToDb,
+  INVOICE_NUMBER_TAKEN,
+  clearOldDataCopies,
   syncMissingDebtorsToDb,
   importDebtorWorkbookToDb,
   fetchBillingsFromDb,
@@ -78,7 +82,18 @@ import {
   clearLocalDataCache,
   DEFAULT_PRACTICE_CONFIGS,
 } from './services/dbSyncService';
-import { isSupabaseConfigured } from './services/supabaseClient';
+import { isSupabaseConfigured, writeActivity } from './services/supabaseClient';
+import { fetchCredentials, fetchDscRecords } from './services/vaultService';
+import { MASTER_TO_CREDENTIAL } from './utils/credentials';
+import { idsFromUsername, isValidGstin } from './utils/identifiers';
+import { byPriorityThenDue, daysUntil, isDone, isOpen } from './utils/work';
+import { ImportClientsModal } from './components/ImportClientsModal';
+import { PasswordManager } from './components/PasswordManager';
+import { DscTracker } from './components/DscTracker';
+import type { BulkCategory } from './config/services';
+import { dscState } from './utils/credentials';
+import { lastEndedQuarter, monthKeyToPeriod, periodToMonthKey, quartersOfYear } from './utils/period';
+import { ImportCandidate, ImportPlan, buildImportTasks, findClientByName } from './utils/workImport';
 import {
   adminCreateMember,
   adminSetActive,
@@ -124,12 +139,11 @@ import { isDraftInvoice,
   invoicePaidOf,
   invoiceTotalOf,
   monthLabel,
-  nextMonthKey,
   startMonth,
   recalcDebtor,
   setDebtorBalance,
 } from './utils/debtors';
-import { autoAdvanceMasterDataToIST, getValuesForPeriod, isVisibleInPeriod, startNextMasterPeriod } from './utils/masterData';
+import { autoAdvanceMasterDataToIST, getValuesForPeriod, isVisibleInPeriod, normalizeConstitution, startNextMasterPeriod } from './utils/masterData';
 import type { DebtorWorkbookResult } from './utils/debtorWorkbook';
 
 import {
@@ -147,20 +161,36 @@ import type {
   ActivityLog,
   Client,
   DebtorRecord,
+  DscRecord,
   FilingStatus,
   GSTComplianceItem,
   ITRFiling,
   ITRStatus,
   MonthlyTask,
   OfficeBillingEntry,
+  PortalCredential,
   StaffMember,
   StaffTicket,
   TicketStatus,
   UserProfile,
+  WorkPriority,
 } from './types/crm';
 
 /** Sample records are used only when no database is configured (local preview). */
 const LOCAL_MODE = !isSupabaseConfigured();
+
+/**
+ * Sample data only (no database, no login): `?as=staff` opens the CRM as a staff member, and
+ * `?as=staff-view` or `?as=staff-fees` as one who may see, or also record, fees. Used by the tests.
+ */
+const sampleUser = (profiles: UserProfile[]): UserProfile | null => {
+  const as = new URLSearchParams(window.location.search).get('as') || '';
+  const staff = as.startsWith('staff') ? profiles.find((p) => p.role === 'employee') : undefined;
+  if (!staff) return profiles[0] || null;
+  return { ...staff, canAccessFinancials: as !== 'staff', canEditPayments: as === 'staff-fees' };
+};
+// Remove data copies (including passwords) that earlier versions kept in this browser.
+clearOldDataCopies();
 const seed = <T,>(sample: T[]): T[] => (LOCAL_MODE ? sample : []);
 
 const EXCLUDED_DEBTOR_CLIENTS_KEY = 'sa_debtor_excluded_clients';
@@ -241,9 +271,7 @@ export function App() {
   const [initialTaskService, setInitialTaskService] = useState<string | undefined>(undefined);
   const [isCategoryLocked, setIsCategoryLocked] = useState(false);
   const [activeMonthlyServiceTab, setActiveMonthlyServiceTab] = useState<string>('All');
-  const [isMonthlyServiceScoped, setIsMonthlyServiceScoped] = useState(false);
   const [activeQuarterlyServiceTab, setActiveQuarterlyServiceTab] = useState<string>('All');
-  const [isQuarterlyServiceScoped, setIsQuarterlyServiceScoped] = useState(false);
   const [activeAnnualPillarTab, setActiveAnnualPillarTab] = useState<string>('All');
   const [activeAnnualSubTab, setActiveAnnualSubTab] = useState<string>('All');
 
@@ -262,9 +290,7 @@ export function App() {
       const s = serviceName.toLowerCase();
       if (s === 'all') {
         setActiveMonthlyServiceTab('All');
-        setIsMonthlyServiceScoped(false);
       } else {
-        setIsMonthlyServiceScoped(true);
         if (s.includes('gst')) setActiveMonthlyServiceTab('GST');
         else if (s.includes('tds')) setActiveMonthlyServiceTab('TDS Payment');
         else if (s.includes('pf')) setActiveMonthlyServiceTab('PF Filing');
@@ -273,21 +299,17 @@ export function App() {
         else if (s.includes('mis')) setActiveMonthlyServiceTab('Monthly MIS Report');
         else {
           setActiveMonthlyServiceTab('All');
-          setIsMonthlyServiceScoped(false);
         }
       }
     } else if (tabId === 'quarterly') {
       const s = serviceName.toLowerCase();
       if (s === 'all') {
         setActiveQuarterlyServiceTab('All');
-        setIsQuarterlyServiceScoped(false);
       } else {
-        setIsQuarterlyServiceScoped(true);
         if (s.includes('gst') || s.includes('cmp') || s.includes('qrmp')) setActiveQuarterlyServiceTab('GST (QRMP / CMP-08)');
         else if (s.includes('tds')) setActiveQuarterlyServiceTab('TDS (24Q / 26Q / 27Q)');
         else {
           setActiveQuarterlyServiceTab('All');
-          setIsQuarterlyServiceScoped(false);
         }
       }
     } else if (tabId === 'itr') {
@@ -357,6 +379,10 @@ export function App() {
   const [gstCompliance, setGstCompliance] = useState<GSTComplianceItem[]>(seed(SAMPLE_GST_RETURNS).map((i) => withGstPriority(i)));
   const [tickets, setTickets] = useState<StaffTicket[]>(seed(SAMPLE_TICKETS));
   const [masterData, setMasterData] = useState<MasterDataRecord[]>([]);
+  const [credentials, setCredentials] = useState<PortalCredential[]>([]);
+  const [dscRecords, setDscRecords] = useState<DscRecord[]>([]);
+  /** False until the database update that adds the Password Manager and DSC tables is applied. */
+  const [vaultReady, setVaultReady] = useState(true);
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>(seed(SAMPLE_ACTIVITY_LOGS));
   const [practiceConfigs, setPracticeConfigs] = useState<Record<string, string[]>>(DEFAULT_PRACTICE_CONFIGS);
   const [preferences, setPreferences] = useState<AppPreferences>(getStoredPreferences);
@@ -365,18 +391,24 @@ export function App() {
   const [dataState, setDataState] = useState<'idle' | 'loading' | 'ready' | 'error'>(LOCAL_MODE ? 'ready' : 'idle');
 
   // In local mode the first sample admin is always signed in; otherwise the session decides.
-  const currentUser: UserProfile | null = LOCAL_MODE ? profiles[0] || null : profileForSession(session, profiles);
+  const currentUser: UserProfile | null = LOCAL_MODE ? sampleUser(profiles) : profileForSession(session, profiles);
   const isAdmin = currentUser?.role === 'admin';
   const canViewFees = Boolean(currentUser && (isAdmin || currentUser.canAccessFinancials));
-  const canEditFees = Boolean(currentUser && (isAdmin || currentUser.canEditPayments));
+  const canEditFees = Boolean(currentUser && (isAdmin || (currentUser.canAccessFinancials && currentUser.canEditPayments)));
 
   const lastLoadedAtRef = useRef<number>(0);
   const hasOpenEditModalRef = useRef<boolean>(false);
 
-  const loadAll = useCallback(async (silent = false) => {
+  /**
+   * Loads everything. A silent refresh keeps the current screen when it fails, and is thrown away
+   * when something was saved while it was running, so it never puts back an older value.
+   */
+  const loadAll = useCallback(async (silent = false): Promise<boolean> => {
+    if (silent && writeActivity.inFlight > 0) return false;
+    const writesBefore = writeActivity.started;
     if (!silent) setDataState('loading');
     try {
-      const [cfg, cl, tk, pr, itr, deb, bil, gst, tix, logs, settings, md] = await Promise.all([
+      const [cfg, cl, tk, pr, itr, deb, bil, gst, tix, logs, settings, md, cred, dsc, activeSession] = await Promise.all([
         fetchPracticeConfigs(),
         fetchClientsFromDb(),
         fetchTasksFromDb(),
@@ -389,7 +421,13 @@ export function App() {
         fetchActivityLogsFromDb(),
         loadRemoteSettings(),
         fetchMasterDataFromDb(),
+        fetchCredentials(),
+        fetchDscRecords(),
+        LOCAL_MODE ? Promise.resolve(null) : getSession(),
       ]);
+      const me = profileForSession(activeSession, pr);
+      // Staff without fee access cannot see debtor accounts, so an empty list says nothing to them.
+      const canSaveAccounts = Boolean(me && (me.role === 'admin' || (me.canAccessFinancials && me.canEditPayments)));
       const sharedExcluded = await loadSharedSetting<string[]>(EXCLUDED_DEBTOR_CLIENTS_KEY);
       if (Array.isArray(sharedExcluded)) writeExcludedDebtorClients(new Set(sharedExcluded), false);
       const debRollover = autoAdvanceDebtorsToIST(deb);
@@ -400,7 +438,7 @@ export function App() {
       const targetMonth = collectMonths(debRollover.updated).pop() || debRollover.currentKey;
       let nextSNo = debRollover.updated.reduce((max, d) => Math.max(max, d.sNo || 0), 0) + 1;
       const missingDebtors: DebtorRecord[] = [];
-      for (const client of cl) {
+      for (const client of canSaveAccounts ? cl : []) {
         if (client.status === 'Archived' || excludedClients.has(client.id)) continue;
         const existingDebtor = findDebtorForClient(debRollover.updated, client);
         if (!existingDebtor) {
@@ -409,6 +447,11 @@ export function App() {
       }
       const syncedDebtors = missingDebtors.length > 0 ? [...debRollover.updated, ...missingDebtors] : debRollover.updated;
 
+      if (silent && (writeActivity.inFlight > 0 || writeActivity.started !== writesBefore)) return false;
+
+      setCredentials(cred.items);
+      setDscRecords(dsc.items);
+      setVaultReady(cred.ready && dsc.ready);
       setPracticeConfigs(cfg);
       setClients(cl);
       setMonthlyTasks(tk);
@@ -427,8 +470,8 @@ export function App() {
       setDataState('ready');
 
       // Persist automatic IST month/year rollovers and missing client debtors in the background
-      if (debRollover.changed.length > 0) {
-        Promise.all(debRollover.changed.map((d) => saveDebtorToDb(d))).catch(() => {});
+      if (canSaveAccounts && debRollover.changed.length > 0) {
+        Promise.all(debRollover.changed.map((d) => saveDebtorRow(d, deb.find((x) => x.id === d.id)))).catch(() => {});
       }
       if (missingDebtors.length > 0) {
         syncMissingDebtorsToDb(missingDebtors)
@@ -440,9 +483,11 @@ export function App() {
       if (mdRollover.changed.length > 0) {
         bulkSaveMasterDataToDb(mdRollover.changed).catch(() => {});
       }
+      return true;
     } catch (err) {
-      console.error('Initial load failed:', err);
+      console.error('Load failed:', err);
       if (!silent) setDataState('error');
+      return false;
     }
   }, []);
 
@@ -465,17 +510,23 @@ export function App() {
     });
   }, [isAdmin, dataState, sessionUserId]);
 
-  // Lightweight multi-user sync: refresh silently when returning to tab (>45s since last load) and no edit modal is open
+  // Keeps every open computer up to date: on returning to the tab, and every 90 seconds while it is open.
+  // Never while a dialog is open or something is being typed.
   useEffect(() => {
     if (LOCAL_MODE || !sessionUserId) return;
-    const onVisible = () => {
+    const refresh = (minAge: number) => {
       if (document.visibilityState !== 'visible') return;
-      if (Date.now() - lastLoadedAtRef.current < 45_000) return;
-      if (hasOpenEditModalRef.current) return;
+      if (Date.now() - lastLoadedAtRef.current < minAge) return;
+      if (hasOpenEditModalRef.current || document.querySelector('[role="dialog"]')) return;
       loadAll(true);
     };
+    const onVisible = () => refresh(20_000);
+    const timer = window.setInterval(() => refresh(85_000), 90_000);
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [sessionUserId, loadAll]);
 
   const monthlyWorkTasks = useMemo(
@@ -499,8 +550,9 @@ export function App() {
     return annualTasks.map((t) => {
       const client = clients.find((c) => c.id === t.clientId);
       let status: ITRStatus = 'Draft Computation';
-      if (t.status === 'Filed') status = 'Filed & e-Verified';
-      else if (t.status === 'Docs Pending') status = 'Docs Pending';
+      if (t.status === 'Filed' || t.status === 'Completed') status = 'Filed & e-Verified';
+      else if (t.status === 'Under Review') status = '26AS Reconciled';
+      else if (t.status === 'Docs Pending' || t.status === 'Overdue') status = 'Docs Pending';
       else if (t.status === 'Draft Ready') status = 'Client Confirmed';
       else if (t.status === 'In Progress') status = 'Draft Computation';
 
@@ -516,10 +568,11 @@ export function App() {
       return {
         id: t.id,
         clientId: t.clientId,
-        clientName: t.clientName,
-        pan: t.gstin ? (t.gstin.length >= 12 ? t.gstin.slice(2, 12) : t.gstin) : (client?.pan || 'PAN PENDING'),
-        entityType: client?.entityType || 'Private Limited',
-        itrForm: (t.filingType as any) || 'ITR-6',
+        clientName: t.tradeName || t.clientName,
+        pan: client?.pan || (isValidGstin(t.gstin) ? t.gstin.slice(2, 12) : ''),
+        entityType: client?.entityType || 'Individual',
+        itrForm: t.filingType as ITRFiling['itrForm'],
+        fromTask: true,
         assessmentYear: computedAy,
         financialYear: rawFy,
         assignedStaffId: t.assignedStaffId,
@@ -531,6 +584,8 @@ export function App() {
         lastActivity: t.lastUpdated || 'Recently added',
         phone: t.phone || client?.phone || '',
         estimatedFee: t.estimatedFee,
+        priority: t.priority,
+        filedDate: t.filedDate,
       };
     });
   }, [annualTasks, clients]);
@@ -539,6 +594,13 @@ export function App() {
     const taskIds = new Set(mappedAnnualTasksToITR.map((t) => t.id));
     return [...mappedAnnualTasksToITR, ...itrFilings.filter((i) => !taskIds.has(i.id))];
   }, [mappedAnnualTasksToITR, itrFilings]);
+
+  /** The item to show for a client: something still open if there is any, most urgent first. */
+  const byPriorityFirst = <T extends { status: string; priority?: string; dueDate?: string }>(items: T[]): T | null =>
+    items.filter((i) => isOpen(i.status)).sort(byPriorityThenDue)[0] || items[0] || null;
+
+  const finishedThisMonth = (tasks: MonthlyTask[], staffId: string) =>
+    tasks.filter((t) => t.assignedStaffId === staffId && isDone(t.status) && (t.filedDate || t.lastUpdated || '').slice(0, 7) === currentMonthKey()).length;
 
   // Staff list and per-person counts are derived from live data, never hard-coded.
   const staffList: StaffMember[] = useMemo(
@@ -554,7 +616,7 @@ export function App() {
           phone: p.phone,
           assignedRecurringCount: monthlyTasks.filter((t) => t.assignedStaffId === p.id).length,
           assignedITRCount: combinedAnnualFilings.filter((i) => i.assignedStaffId === p.id).length,
-          completedThisMonth: monthlyTasks.filter((t) => t.assignedStaffId === p.id && t.status === 'Filed').length,
+          completedThisMonth: finishedThisMonth(monthlyTasks, p.id),
         })),
     [profiles, monthlyTasks, combinedAnnualFilings]
   );
@@ -565,7 +627,7 @@ export function App() {
         ...p,
         assignedClientsCount: clients.filter((c) => c.assignedStaffId === p.id).length,
         assignedTasksCount: monthlyTasks.filter((t) => t.assignedStaffId === p.id).length,
-        completedThisMonth: monthlyTasks.filter((t) => t.assignedStaffId === p.id && t.status === 'Filed').length,
+        completedThisMonth: finishedThisMonth(monthlyTasks, p.id),
       })),
     [profiles, clients, monthlyTasks]
   );
@@ -583,6 +645,26 @@ export function App() {
   const [whatsAppInitialPhone, setWhatsAppInitialPhone] = useState<string | undefined>(undefined);
   const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
   const [isNewTicketOpen, setIsNewTicketOpen] = useState(false);
+  const [importWork, setImportWork] = useState<{ category: BulkCategory; period?: string; service?: string } | null>(null);
+  const importPeriods = useMemo((): Record<BulkCategory, string[]> => {
+    const { fy, prevFy, fyStart } = currentFyRange();
+    const [y, m] = currentMonthKey().split('-').map(Number);
+    return {
+      // Next month first, then back a year.
+      monthly: Array.from({ length: 14 }, (_, i) => {
+        const d = new Date(y, m - i, 1);
+        return monthKeyToPeriod(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+      }),
+      quarterly: [...quartersOfYear(fy), ...quartersOfYear(prevFy)],
+      annual: Array.from({ length: 6 }, (_, i) => `FY ${fyStart - i}-${String((fyStart - i + 1) % 100).padStart(2, '0')}`),
+    };
+  }, []);
+  const returnDueDays = { gstr1: preferences.gstr1DueDay ?? 11, gstr3b: preferences.gstr3bDueDay ?? 20, tds: preferences.tdsDueDay ?? 7 };
+  const importDefaultPeriod: Record<BulkCategory, string> = {
+    monthly: monthKeyToPeriod(currentMonthKey()),
+    quarterly: lastEndedQuarter(),
+    annual: `FY ${currentFyRange().prevFy}`,
+  };
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [invoiceModalTarget, setInvoiceModalTarget] = useState<Client | DebtorRecord | null>(null);
   const [invoicePrefillBilling, setInvoicePrefillBilling] = useState<OfficeBillingEntry | null>(null);
@@ -610,6 +692,13 @@ export function App() {
   /** Shows a save error to the user instead of silently keeping an unsaved change. */
   const reportSave = (result: { error?: string; success?: boolean } | undefined, what: string) => {
     if (result?.error) showToast(`${what} was not saved: ${result.error}`, true);
+  };
+
+  /** Saves an account and shows the result, which includes anything another person booked meanwhile. */
+  const saveDebtorToDb = async (debtor: DebtorRecord, before?: DebtorRecord) => {
+    const res = await saveDebtorRow(debtor, before);
+    if (res.saved) setDebtors((prev) => prev.map((d) => (d.id === res.saved!.id ? res.saved! : d)));
+    return res;
   };
 
   const addActivityLog = (action: string, details: string, clientName?: string, category: ActivityLog['category'] = 'Task') => {
@@ -644,6 +733,8 @@ export function App() {
     setGstCompliance([]);
     setTickets([]);
     setMasterData([]);
+    setCredentials([]);
+    setDscRecords([]);
     setActivityLogs([]);
     setDataState('idle');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -695,9 +786,14 @@ export function App() {
   };
 
   const handleUpdateEmployee = async (userId: string, patch: Partial<UserProfile>) => {
-    setProfiles((prev) => prev.map((p) => (p.id === userId ? { ...p, ...patch } : p)));
-    reportSave(await updateProfileInDb(userId, patch), 'Access change');
     const target = profiles.find((p) => p.id === userId);
+    setProfiles((prev) => prev.map((p) => (p.id === userId ? { ...p, ...patch } : p)));
+    const res = await updateProfileInDb(userId, patch);
+    if (res.error) {
+      // Not saved: show the access this person really has.
+      if (target) setProfiles((prev) => prev.map((p) => (p.id === userId ? target : p)));
+      return reportSave(res, 'Access change');
+    }
     addActivityLog('Access updated', `Updated role or permissions for ${target?.name ?? 'member'}`, undefined, 'Account');
   };
 
@@ -731,13 +827,13 @@ export function App() {
     const task = monthlyTasks.find((t) => t.id === taskId);
     if (!task) return;
     const arnNumber = newStatus === 'Filed' ? arn?.trim() || task.arnNumber || '' : task.arnNumber || '';
-    setMonthlyTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: newStatus, arnNumber, lastUpdated: new Date().toISOString() } : t)));
+    setMonthlyTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: newStatus, arnNumber, filedDate: newStatus === 'Filed' || newStatus === 'Completed' ? localIsoDate() : undefined, lastUpdated: new Date().toISOString() } : t)));
     showToast(`${task.tradeName}: ${newStatus}`);
     addActivityLog(`Status set to ${newStatus}`, `${task.filingType} for ${task.period}${arnNumber && newStatus === 'Filed' ? ` · ARN ${arnNumber}` : ''}`, task.clientName, 'Filing');
     const res = await updateTaskStatusInDb(taskId, newStatus, arnNumber);
     if (res.error) {
       // Not saved: put the old status back so the screen never shows something the database lacks.
-      setMonthlyTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: task.status, arnNumber: task.arnNumber } : t)));
+      setMonthlyTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: task.status, arnNumber: task.arnNumber, filedDate: task.filedDate } : t)));
     }
     reportSave(res, 'Status change');
   };
@@ -745,13 +841,7 @@ export function App() {
   const handleEditTask = async (updated: MonthlyTask) => {
     const before = monthlyTasks.find((t) => t.id === updated.id);
     if (!before) return;
-    const daysRemaining = (() => {
-      const [y, m, d] = updated.dueDate.split('-').map(Number);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      return Math.round((new Date(y, (m || 1) - 1, d || 1).getTime() - today.getTime()) / 86400000);
-    })();
-    const next: MonthlyTask = { ...updated, daysRemaining, lastUpdated: new Date().toISOString() };
+    const next: MonthlyTask = { ...updated, daysRemaining: daysUntil(updated.dueDate), lastUpdated: new Date().toISOString() };
     setMonthlyTasks((prev) => prev.map((t) => (t.id === next.id ? next : t)));
     const res = await updateTaskInDb(next);
     if (res.error) {
@@ -763,20 +853,41 @@ export function App() {
     addActivityLog(next.assignmentTitle ? 'Assignment edited' : 'Task edited', `${next.assignmentTitle || next.filingType} · due ${next.dueDate}`, next.clientName, 'Task');
   };
 
-    const handleUpdateITRStatus = async (id: string, newStatus: ITRStatus, ackNo?: string) => {
+  /** Sets the priority of returns, assignments or saved ITR rows. */
+  const handleSetPriority = async (ids: string[], priority: WorkPriority) => {
+    const idSet = new Set(ids);
+    const tasksBefore = monthlyTasks.filter((t) => idSet.has(t.id));
+    const itrBefore = itrFilings.filter((i) => idSet.has(i.id));
+    setMonthlyTasks((prev) => prev.map((t) => (idSet.has(t.id) ? { ...t, priority } : t)));
+    setItrFilings((prev) => prev.map((i) => (idSet.has(i.id) ? { ...i, priority } : i)));
+    const results = await Promise.all([
+      ...tasksBefore.map(async (t) => ({ id: t.id, error: (await updateTaskInDb({ ...t, priority })).error })),
+      ...itrBefore.map(async (i) => ({ id: i.id, error: (await updateItrFilingInDb({ ...i, priority })).error })),
+    ]);
+    const failed = new Set(results.filter((r) => r.error).map((r) => r.id));
+    if (failed.size > 0) {
+      setMonthlyTasks((prev) => prev.map((t) => (failed.has(t.id) ? tasksBefore.find((b) => b.id === t.id) || t : t)));
+      setItrFilings((prev) => prev.map((i) => (failed.has(i.id) ? itrBefore.find((b) => b.id === i.id) || i : i)));
+      reportSave({ error: results.find((r) => r.error)!.error }, 'Priority');
+      return;
+    }
+    showToast(priority === 'Normal' ? 'Priority removed' : `Marked ${priority.toLowerCase()} priority`);
+  };
+
+  const handleUpdateITRStatus = async (id: string, newStatus: ITRStatus, ackNo?: string) => {
     const task = monthlyTasks.find((t) => t.id === id);
     if (task) {
       let filingStatus: FilingStatus = 'In Progress';
       if (newStatus === 'Filed & e-Verified') filingStatus = 'Filed';
       else if (newStatus === 'Docs Pending') filingStatus = 'Docs Pending';
       else if (newStatus === 'Client Confirmed') filingStatus = 'Draft Ready';
-      else if (newStatus === 'Draft Computation') filingStatus = 'In Progress';
+      else if (newStatus === '26AS Reconciled') filingStatus = 'Under Review';
       return handleUpdateMonthlyStatus(id, filingStatus, ackNo);
     }
     const itr = itrFilings.find((i) => i.id === id);
     if (!itr) return;
     const acknowledgmentNo = newStatus === 'Filed & e-Verified' ? ackNo?.trim() || itr.acknowledgmentNo || '' : itr.acknowledgmentNo || '';
-    setItrFilings((prev) => prev.map((i) => (i.id === id ? { ...i, status: newStatus, acknowledgmentNo, lastActivity: 'Just now' } : i)));
+    setItrFilings((prev) => prev.map((i) => (i.id === id ? { ...i, status: newStatus, acknowledgmentNo, filedDate: newStatus === 'Filed & e-Verified' ? localIsoDate() : undefined, lastActivity: new Date().toISOString() } : i)));
     showToast(`${itr.clientName}: ${newStatus}`);
     addActivityLog('ITR status updated', `${itr.itrForm} ${itr.assessmentYear} set to ${newStatus}`, itr.clientName, 'Filing');
     const res = await updateItrFilingStatusInDb(id, newStatus, acknowledgmentNo);
@@ -799,12 +910,13 @@ export function App() {
         estimatedFee: updated.estimatedFee,
         arnNumber: updated.acknowledgmentNo,
         phone: updated.phone,
+        priority: updated.priority,
       });
       return;
     }
     const before = itrFilings.find((i) => i.id === updated.id);
     if (!before) return;
-    setItrFilings((prev) => prev.map((i) => (i.id === updated.id ? { ...updated, lastActivity: 'Just now' } : i)));
+    setItrFilings((prev) => prev.map((i) => (i.id === updated.id ? { ...updated, lastActivity: new Date().toISOString() } : i)));
     const res = await updateItrFilingInDb(updated);
     if (!res.success) {
       setItrFilings((prev) => prev.map((i) => (i.id === updated.id ? before : i)));
@@ -813,18 +925,6 @@ export function App() {
     }
     showToast(`${updated.clientName}: return updated`);
     addActivityLog('ITR edited', `${updated.itrForm} ${updated.assessmentYear} · due ${updated.dueDate}`, updated.clientName, 'Filing');
-  };
-
-  const handleAddITR = async (newITR: Omit<ITRFiling, 'id' | 'lastActivity'>) => {
-    const record: ITRFiling = { ...newITR, id: `itr-${Date.now()}`, lastActivity: 'Just now' };
-    setItrFilings((prev) => [record, ...prev]);
-    showToast(`ITR added for ${record.clientName}`);
-    addActivityLog('ITR added', `${record.itrForm} for ${record.assessmentYear}, due ${record.dueDate}`, record.clientName, 'Filing');
-    const res = await saveItrFilingToDb(record);
-    reportSave(res, 'ITR return');
-    if (res.success && res.id && res.id !== record.id) {
-      setItrFilings((prev) => prev.map((i) => (i.id === record.id ? { ...i, id: res.id! } : i)));
-    }
   };
 
   const handleMarkGSTAsFiled = async (id: string, arn: string) => {
@@ -928,10 +1028,14 @@ export function App() {
     }
 
     const realClientId = res.id || newClient.id;
-    const persistedClient = realClientId !== newClient.id ? { ...newClient, id: realClientId } : newClient;
-    if (realClientId !== newClient.id) {
+    const realCode = res.clientCode || newClient.clientCode;
+    const persistedClient = realClientId !== newClient.id || realCode !== newClient.clientCode ? { ...newClient, id: realClientId, clientCode: realCode } : newClient;
+    if (persistedClient !== newClient) {
       setClients((prev) => prev.map((c) => (c.id === newClient.id ? persistedClient : c)));
     }
+
+    // Fee accounts can only be written by people who may edit fees; the rest are added when one of them signs in.
+    if (!canEditFees) return persistedClient;
 
     const existingDebtor = findDebtorForClient(debtors, persistedClient);
     const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
@@ -949,7 +1053,7 @@ export function App() {
         nextDebtor = setDebtorBalance(nextDebtor, initialOutstanding, targetMonth);
       }
       setDebtors((prev) => prev.map((d) => (d.id === nextDebtor.id ? nextDebtor : d)));
-      const dRes = await saveDebtorToDb(nextDebtor);
+      const dRes = await saveDebtorToDb(nextDebtor, existingDebtor);
       reportSave(dRes, 'Balance');
     } else if (persistedClient.status !== 'Archived' || initialOutstanding > 0) {
       const excluded = readExcludedDebtorClients();
@@ -977,7 +1081,18 @@ export function App() {
     showToast(`${updatedClient.tradeName} updated`);
     addActivityLog('Client updated', `${updatedClient.name} (${updatedClient.clientCode}) details updated`, updatedClient.name, 'Client');
     const res = await saveClientToDb(updatedClient);
-    if (!res.success || res.error) showToast(`Client updates not saved: ${res.error}`, true);
+    if (!res.success || res.error) {
+      const previous = clients.find((c) => c.id === updatedClient.id);
+      if (previous) {
+        setClients((prev) => prev.map((c) => (c.id === previous.id ? previous : c)));
+        setSelectedClient((prev) => (prev && prev.id === previous.id ? previous : prev));
+      }
+      showToast(`Client updates not saved: ${res.error}`, true);
+      return;
+    }
+    if (updatedClient.gstPassword || updatedClient.itPassword || updatedClient.tracesPassword) refreshCredentials();
+
+    if (!canEditFees) return;
 
     const matchedDebtor = findDebtorForClient(debtors, updatedClient);
     const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
@@ -1000,7 +1115,7 @@ export function App() {
         syncedDebtor = setDebtorBalance(syncedDebtor, nextOutstanding, targetMonth);
       }
       setDebtors((prev) => prev.map((d) => (d.id === matchedDebtor.id ? syncedDebtor : d)));
-      const dRes = await saveDebtorToDb(syncedDebtor);
+      const dRes = await saveDebtorToDb(syncedDebtor, matchedDebtor);
       if (dRes.id && dRes.id !== syncedDebtor.id) {
         const assignedDebId = dRes.id;
         setDebtors((prev) => prev.map((d) => (d.id === syncedDebtor.id ? { ...d, id: assignedDebId } : d)));
@@ -1019,18 +1134,137 @@ export function App() {
     }
   };
 
+  const refreshCredentials = async () => {
+    const res = await fetchCredentials();
+    if (res.error) return showToast(`Passwords could not be loaded: ${res.error}`, true);
+    setCredentials(res.items);
+    setVaultReady(res.ready);
+  };
+
   const handleAddTask = async (newTask: MonthlyTask) => {
     setMonthlyTasks((prev) => [newTask, ...prev]);
     showToast(`Task added for ${newTask.tradeName}`);
     addActivityLog('Task added', `${newTask.filingType} for ${newTask.period}`, newTask.clientName, 'Task');
     const res = await saveTaskToDb(newTask);
     if (!res.success || res.error) {
+      setMonthlyTasks((prev) => prev.filter((t) => t.id !== newTask.id));
       showToast(`Task was not saved: ${res.error}`, true);
       return;
     }
     if (res.id && res.id !== newTask.id) {
       setMonthlyTasks((prev) => prev.map((t) => (t.id === newTask.id ? { ...t, id: res.id! } : t)));
     }
+  };
+
+  /**
+   * Adds people from Master Data or Debtors who are not in Clients yet, with their fee account.
+   * Returns the clients that were saved; one that fails is named and left out.
+   */
+  const addMissingClients = async (
+    items: { name: string; record?: MasterDataRecord; debtor?: DebtorRecord; outstanding?: number }[]
+  ): Promise<{ added: Client[]; failed: string[] }> => {
+    const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
+    let nextCode = clients.reduce((max, c) => Math.max(max, Number(/^C-(\d+)$/i.exec((c.clientCode || '').trim())?.[1]) || 0), 0);
+    let nextSNo = debtors.reduce((max, d) => Math.max(max, d.sNo || 0), 0);
+    const accounts = [...debtors];
+    const added: Client[] = [];
+    const failed: string[] = [];
+
+    for (const { name, record, debtor: account, outstanding = 0 } of items) {
+      const already = findClientByName([...added, ...clients], name);
+      if (already) {
+        added.push(already);
+        continue;
+      }
+      nextCode += 1;
+      const isGst = record?.category === 'monthly-gst';
+      const username = record?.username?.trim() || '';
+      const ids = idsFromUsername(username);
+      const draft: Client = {
+        id: `c-${Date.now()}-${nextCode}`,
+        clientCode: `C-${String(nextCode).padStart(3, '0')}`,
+        name: name.trim(),
+        tradeName: name.trim(),
+        entityType: (normalizeConstitution(record?.legalConstitution || account?.entityType || '') || 'Proprietorship') as Client['entityType'],
+        gstin: ids.gstin,
+        pan: ids.pan,
+        contactPerson: '',
+        phone: account?.phone || '',
+        email: record?.email || '',
+        city: 'Kochi',
+        isRecurringGST: isGst,
+        isRecurringStatutory: false,
+        monthlyAuditFee: 0,
+        assignedStaffId: '',
+        oneDriveFolderUrl: FIRM_ONEDRIVE_ROOT_URL,
+        status: 'Active',
+        gstUsername: isGst ? username || undefined : undefined,
+        itUsername: record && !isGst && record.category !== 'quarterly-tds' ? username || undefined : undefined,
+      };
+      const res = await saveClientToDb(draft);
+      if (!res.success || res.error) {
+        failed.push(`${draft.tradeName}: ${res.error || 'not saved'}`);
+        nextCode -= 1;
+        continue;
+      }
+      const client = { ...draft, id: res.id || draft.id, clientCode: res.clientCode || draft.clientCode };
+      added.push(client);
+      setClients((prev) => [client, ...prev]);
+
+      // Fee accounts can only be written by people who may edit fees; the rest are added when one of them signs in.
+      if (!canEditFees) continue;
+      const existing = findDebtorForClient(accounts, client);
+      if (existing) {
+        let next: DebtorRecord = { ...existing, clientId: client.id };
+        if (outstanding > 0 && next.currentBalance !== outstanding) next = setDebtorBalance(next, outstanding, targetMonth);
+        const dRes = await saveDebtorToDb(next, existing);
+        if (dRes.error) failed.push(`Balance of ${client.tradeName}: ${dRes.error}`);
+        else {
+          accounts[accounts.indexOf(existing)] = dRes.saved || next;
+          setDebtors((prev) => prev.map((d) => (d.id === existing.id ? dRes.saved || next : d)));
+        }
+      } else {
+        nextSNo += 1;
+        const created = createDebtorFromClient(client, nextSNo, staffList, targetMonth, outstanding);
+        const dRes = await saveDebtorToDb(created);
+        if (dRes.error) failed.push(`Balance of ${client.tradeName}: ${dRes.error}`);
+        else {
+          const saved = { ...created, id: dRes.id || created.id };
+          accounts.push(saved);
+          setDebtors((prev) => [...prev, saved]);
+        }
+      }
+    }
+    return { added, failed };
+  };
+
+  /** Adds the chosen returns for the ticked clients. */
+  const handleImportWork = async (chosen: ImportCandidate[], plan: ImportPlan): Promise<boolean> => {
+    const { added, failed } = await addMissingClients(chosen.filter((c) => !c.client));
+    const everyone = [...chosen.flatMap((c) => (c.client ? [c.client] : [])), ...added];
+    const monthKey = periodToMonthKey(plan.period);
+    const taxByName = new Map(
+      chosen.filter((c) => c.record && monthKey).map((c) => [c.name.trim().toLowerCase(), getValuesForPeriod(c.record!, monthKey!).taxPayable || 0])
+    );
+    const tasks = buildImportTasks(everyone, plan, monthlyTasks, '').map((t) => {
+      const tax = /3b|payment/i.test(t.filingType) ? taxByName.get(t.tradeName.trim().toLowerCase()) : 0;
+      return tax ? { ...t, taxPayable: tax } : t;
+    });
+    if (tasks.length === 0) {
+      showToast(failed[0] ? `Nothing was added. ${failed[0]}` : 'These clients already have these returns', failed.length > 0);
+      return failed.length === 0;
+    }
+    const res = await saveTasksToDb(tasks);
+    if (res.error || !res.ids) {
+      showToast(`Returns were not added: ${res.error}`, true);
+      return false;
+    }
+    setMonthlyTasks((prev) => [...tasks.map((t, i) => ({ ...t, id: res.ids![i] })), ...prev]);
+    const people = new Set(tasks.map((t) => t.clientId)).size;
+    addActivityLog('Clients imported', `${tasks.length} returns for ${people} clients · ${plan.period}`, undefined, 'Task');
+    if (failed.length > 0) showToast(`${tasks.length} returns added. ${failed.length} not saved: ${failed[0]}`, true);
+    else showToast(`${tasks.length} ${tasks.length === 1 ? 'return' : 'returns'} added for ${people} ${people === 1 ? 'client' : 'clients'}`);
+    return true;
   };
 
   // ------------------------------------------------------- delete / archive (administrators only)
@@ -1061,7 +1295,9 @@ export function App() {
     setClients((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
     showToast(archived ? `${client.tradeName} archived` : `${client.tradeName} restored`);
     addActivityLog(archived ? 'Client archived' : 'Client restored', client.name, client.name, 'Client');
-    reportSave(await updateClientInDb(id, { status }), 'Change');
+    const res = await updateClientInDb(id, { status });
+    if (res.error) setClients((prev) => prev.map((c) => (c.id === id ? { ...c, status: client.status } : c)));
+    reportSave(res, 'Change');
   };
 
   const handleDeleteClient = async (id: string) => {
@@ -1103,18 +1339,20 @@ export function App() {
     addActivityLog('Tasks bulk deleted', `Removed ${ids.length} compliance task(s)`, undefined, 'Task');
   };
 
-  const handleDeleteITR = async (id: string) => {
+  /** Annual work is partly tasks and partly saved ITR rows; both can be in the selection. */
+  const handleDeleteAnnual = async (ids: string[]) => {
     if (!isAdmin) return;
-    const task = monthlyTasks.find((t) => t.id === id);
-    if (task) {
-      return handleDeleteTask(id);
-    }
-    const itr = itrFilings.find((i) => i.id === id);
-    const res = await deleteItrFilingFromDb(id);
-    if (res.error) return showToast(res.error, true);
-    setItrFilings((prev) => prev.filter((i) => i.id !== id));
-    showToast('Return deleted');
-    addActivityLog('ITR deleted', `${itr?.itrForm ?? ''} ${itr?.assessmentYear ?? ''}`, itr?.clientName, 'Filing');
+    const taskIds = ids.filter((id) => monthlyTasks.some((t) => t.id === id));
+    const itrIds = ids.filter((id) => !taskIds.includes(id));
+    if (taskIds.length > 0) await handleBulkDeleteTasks(taskIds);
+    if (itrIds.length === 0) return;
+    const results = await Promise.all(itrIds.map(async (id) => ({ id, error: (await deleteItrFilingFromDb(id)).error })));
+    const gone = new Set(results.filter((r) => !r.error).map((r) => r.id));
+    setItrFilings((prev) => prev.filter((i) => !gone.has(i.id)));
+    const failed = results.find((r) => r.error);
+    if (failed?.error) return showToast(`${gone.size} of ${itrIds.length} deleted. ${failed.error}`, true);
+    showToast(itrIds.length === 1 ? 'Return deleted' : `${itrIds.length} returns deleted`);
+    addActivityLog('ITR deleted', `${itrIds.length} saved return(s) removed`, undefined, 'Filing');
   };
 
   const handleDeleteTicket = async (id: string) => {
@@ -1164,15 +1402,19 @@ export function App() {
   };
 
   // ------------------------------------------------------- calls
-  const handleAddTicket = async (newTicket: StaffTicket) => {
+  const handleAddTicket = async (call: StaffTicket) => {
+    const lastNo = tickets.reduce((max, t) => Math.max(max, Number(/(\d+)$/.exec(t.ticketNo)?.[1]) || 0), 1000);
+    const newTicket: StaffTicket = { ...call, ticketNo: `TK-${lastNo + 1}` };
     setTickets((prev) => [newTicket, ...prev]);
     showToast(`Call ${newTicket.ticketNo} logged`);
     addActivityLog('Call logged', `${newTicket.ticketNo}: ${newTicket.subject}`, newTicket.clientName, 'Client');
     const res = await saveTicketToDb(newTicket);
-    reportSave(res, 'Call');
-    if (res.success && res.id && res.id !== newTicket.id) {
-      setTickets((prev) => prev.map((t) => (t.id === newTicket.id ? { ...t, id: res.id! } : t)));
+    if (!res.success) {
+      setTickets((prev) => prev.filter((t) => t.id !== newTicket.id));
+      reportSave({ error: res.error || 'unknown error' }, 'Call');
+      return;
     }
+    setTickets((prev) => prev.map((t) => (t.id === newTicket.id ? { ...t, id: res.id || t.id, ticketNo: res.ticketNo || t.ticketNo } : t)));
   };
 
   const handleAssignTicket = async (ticketId: string, staffId: string) => {
@@ -1227,6 +1469,23 @@ export function App() {
       setTickets((prev) => prev.map((t) => (t.id === ticketId ? ticket : t)));
       reportSave({ error: res.error || 'unknown error' }, 'Call update');
     }
+  };
+
+  /** Excel import into Master Data. Passwords in the file go to the Password Manager, not to the list. */
+  const handleImportMasterData = async (recs: MasterDataRecord[]): Promise<boolean> => {
+    const res = await bulkSaveMasterDataToDb(recs);
+    if (res.error) {
+      showToast(`Nothing was imported to Master Data: ${res.error}`, true);
+      return false;
+    }
+    setMasterData((prev) => {
+      const map = new Map(prev.map((x) => [x.id, x]));
+      for (const r of recs) map.set(r.id, { ...r, password: '' });
+      return Array.from(map.values());
+    });
+    if (recs.some((r) => r.password)) refreshCredentials();
+    showToast(`Imported ${recs.length} clients to Master Data`);
+    return true;
   };
 
   // ------------------------------------------------------- fees
@@ -1286,6 +1545,7 @@ export function App() {
 
     let remaining = amount;
     const modifiedInvoices: OfficeBillingEntry[] = [];
+    const expected = new Map<string, number>();
     for (const inv of openInvoices) {
       if (remaining <= 0) break;
       const due = invoiceBalanceDueOf(inv);
@@ -1301,14 +1561,20 @@ export function App() {
         paymentRef: pay.reference || inv.paymentRef,
         paidDate: todayIso,
       });
+      expected.set(inv.id || '', Number(inv.receivedAmount) || 0);
       remaining -= applied;
     }
     if (modifiedInvoices.length === 0) return;
     const byKey = new Map(modifiedInvoices.map((m) => [m.id || m.invoiceNumber, m]));
     setBillings((prev) => prev.map((b) => byKey.get(b.id || b.invoiceNumber) || b));
-    const results = await Promise.all(modifiedInvoices.map((m) => saveBillingToDb(m)));
+    const results = await Promise.all(modifiedInvoices.map((m) => saveBillingToDb(m, { expectedReceived: expected.get(m.id || '') })));
     const failed = results.find((r) => r.error);
-    if (failed) reportSave(failed, 'Invoice payment');
+    if (failed) {
+      // Show again what the database still holds for the invoices that were not saved.
+      const failedKeys = new Set(modifiedInvoices.filter((_, i) => results[i].error).map((m) => m.id || m.invoiceNumber));
+      setBillings((prev) => prev.map((b) => (failedKeys.has(b.id || b.invoiceNumber) ? billings.find((x) => (x.id || x.invoiceNumber) === (b.id || b.invoiceNumber)) || b : b)));
+      reportSave(failed, 'Invoice payment');
+    }
   };
 
   const handleRecordDebtorPayment = async (
@@ -1326,26 +1592,26 @@ export function App() {
     const updated = applyPayment(record, amount, targetMonth);
     setDebtors((prev) => prev.map((d) => (d.id === debtorId ? updated : d)));
 
-    const dRes = await saveDebtorToDb(updated);
+    const dRes = await saveDebtorToDb(updated, record);
     if (dRes.error) {
       setDebtors((prev) => prev.map((d) => (d.id === debtorId ? record : d)));
       reportSave(dRes, 'Payment');
       return;
     }
-    const persistedDebtor = dRes.id && dRes.id !== updated.id ? { ...updated, id: dRes.id } : updated;
+    const persistedDebtor = dRes.saved || (dRes.id && dRes.id !== updated.id ? { ...updated, id: dRes.id } : updated);
     if (persistedDebtor.id !== updated.id) {
       setDebtors((prev) => prev.map((d) => (d.id === updated.id ? persistedDebtor : d)));
     }
 
     // FIFO settlement across open invoices for this client so Invoices & Billing stays in sync
-    await settleOpenInvoices(persistedDebtor, amount, { mode, bankAccount, reference });
+    await settleOpenInvoices({ debtor: persistedDebtor }, amount, { mode, bankAccount, reference });
 
     const bankDesc = bankAccount ? ` into ${bankAccount}` : '';
     const refDesc = reference ? ` (Ref: ${reference})` : '';
     showToast(`₹${amount.toLocaleString('en-IN')} received from ${record.clientName}${bankDesc}`);
     addActivityLog(
       'Payment received',
-      `₹${amount.toLocaleString('en-IN')} via ${mode || 'Payment'}${bankDesc}${refDesc} · balance now ₹${updated.currentBalance.toLocaleString('en-IN')}`,
+      `₹${amount.toLocaleString('en-IN')} via ${mode || 'Payment'}${bankDesc}${refDesc} · balance now ₹${persistedDebtor.currentBalance.toLocaleString('en-IN')}`,
       record.clientName,
       'Payment'
     );
@@ -1380,6 +1646,7 @@ export function App() {
     };
 
     const prevBillings = billings;
+    const receivedBefore = Number(invoice.receivedAmount) || 0;
     setBillings((prev) =>
       prev.map((b) =>
         (invoice.id && b.id === invoice.id) || (invoice.invoiceNumber && b.invoiceNumber === invoice.invoiceNumber)
@@ -1387,7 +1654,7 @@ export function App() {
           : b
       )
     );
-    const invRes = await saveBillingToDb(updatedInvoice);
+    const invRes = await saveBillingToDb(updatedInvoice, { expectedReceived: receivedBefore });
     if (invRes.error) {
       setBillings(prevBillings);
       reportSave(invRes, 'Invoice payment');
@@ -1403,6 +1670,7 @@ export function App() {
     });
 
     const prevDebtors = debtors;
+    const accountBefore = targetDebtor;
     if (!targetDebtor) {
       const matchedClient = clients.find(
         (c) =>
@@ -1436,12 +1704,16 @@ export function App() {
       setDebtors((prev) => prev.map((d) => (d.id === targetDebtor!.id ? targetDebtor! : d)));
     }
 
-    const dRes = await saveDebtorToDb(targetDebtor);
+    const dRes = await saveDebtorToDb(targetDebtor, accountBefore);
     if (dRes.error) {
+      // The balance was not saved, so the invoice must not stay marked as paid.
       setDebtors(prevDebtors);
-      reportSave(dRes, 'Balance');
+      setBillings(prevBillings);
+      const undo = await saveBillingToDb(invoice, { expectedReceived: nextReceived });
+      reportSave(undo.error ? { error: `${dRes.error}. Invoice ${invoice.invoiceNumber || ''} still shows this payment; please check it.` } : dRes, 'Payment');
       return;
     }
+    if (dRes.saved) targetDebtor = dRes.saved;
     if (dRes.id && dRes.id !== targetDebtor.id) {
       const assignedId = dRes.id;
       setDebtors((prev) => prev.map((d) => (d.id === targetDebtor!.id ? { ...d, id: assignedId } : d)));
@@ -1522,7 +1794,10 @@ export function App() {
     }
 
     setBillings((prev) => [...created, ...prev]);
-    const saveResults = await Promise.all(created.map(async (b) => ({ tempId: b.id, res: await saveBillingToDb(b) })));
+    const saveResults = await Promise.all(created.map(async (b) => {
+      const res = await saveBillingToDb(b, { isNew: true });
+      return { tempId: b.id, res: res.error === INVOICE_NUMBER_TAKEN ? { error: 'an invoice number was used by someone else at the same moment. Refresh the page and try again' } : res };
+    }));
     const idMap = new Map(
       saveResults
         .filter((x) => x.res.id && x.res.id !== x.tempId)
@@ -1676,7 +1951,7 @@ export function App() {
         advanceReceived: advanceAmt,
         previousOutstanding: carriedOutstanding,
         receivedAmount: spotPaid,
-        user: currentUser?.name || 'Ameen',
+        user: currentUser?.name || '',
         billingStatus: nextStatus,
         paymentMode: billingData.spotPayment?.mode,
         bankAccount: billingData.spotPayment?.bankAccount,
@@ -1727,6 +2002,7 @@ export function App() {
     }
 
     const ledgerPeriod = period || collectMonths([targetDebtor]).pop() || currentMonthKey();
+    const accountBefore = targetDebtor;
     let updatedDebtor = targetDebtor;
     // The outstanding override sets the balance before a NEW bill. When editing, the balance
     // already contains this invoice, so overriding it would wipe the bill.
@@ -1782,7 +2058,7 @@ export function App() {
       setDebtors((prev) => prev.map((d) => (d.id === updatedDebtor.id ? updatedDebtor : d)));
     }
 
-    const dRes = await saveDebtorToDb(updatedDebtor);
+    const dRes = await saveDebtorToDb(updatedDebtor, wasCreatedNow ? undefined : accountBefore);
     if (dRes.error) {
       setDebtors(prevDebtorsSnap);
       setBillings(prevBillingsSnap);
@@ -1797,11 +2073,26 @@ export function App() {
       savedEntry = { ...savedEntry, debtorId: updatedDebtor.id };
     }
 
-    const bRes = await saveBillingToDb(savedEntry);
+    const bRes = await saveBillingToDb(
+      savedEntry,
+      existing ? { expectedReceived: Number(existing.receivedAmount) || 0 } : { isNew: true }
+    );
     if (bRes.error) {
       setBillings(prevBillingsSnap);
-      reportSave(bRes, 'Invoice');
-      throw new Error(bRes.error);
+      // The invoice was not saved, so take its amount back off the client's balance.
+      const accountId = dRes.id || updatedDebtor.id;
+      const undo = await saveDebtorToDb({ ...accountBefore, id: accountId }, { ...updatedDebtor, id: accountId });
+      if (bRes.error === INVOICE_NUMBER_TAKEN) {
+        const failure = new Error(
+          `Invoice ${invoiceNumber} was just used by someone else. ${bRes.nextNumber} is free and has been filled in; please save again.`
+        ) as Error & { nextNumber?: string };
+        failure.nextNumber = bRes.nextNumber;
+        fetchBillingsFromDb().then(setBillings).catch(() => {});
+        throw failure;
+      }
+      const message = undo.error ? `${bRes.error}. The balance of ${billingData.clientName} may include it; please check Debtors.` : bRes.error;
+      reportSave({ error: message }, 'Invoice');
+      throw new Error(message);
     }
     const finalBillId = bRes.id || savedEntry.id;
     setBillings((prev) =>
@@ -1872,7 +2163,7 @@ export function App() {
           updatedDebtor = adjustPayment(updatedDebtor, -totalSettled, paymentMonthOf(target, matchedDebtor));
         }
         setDebtors((prev) => prev.map((d) => (d.id === matchedDebtor.id ? updatedDebtor : d)));
-        reportSave(await saveDebtorToDb(updatedDebtor), 'Balance');
+        reportSave(await saveDebtorToDb(updatedDebtor, matchedDebtor), 'Balance');
       }
     }
   };
@@ -1905,7 +2196,7 @@ export function App() {
     }
     if (touchedDebtors.size > 0) {
       setDebtors(workingDebtors);
-      const saves = await Promise.all(Array.from(touchedDebtors.values()).map((d) => saveDebtorToDb(d)));
+      const saves = await Promise.all(Array.from(touchedDebtors.values()).map((d) => saveDebtorToDb(d, debtors.find((x) => x.id === d.id))));
       const saveErr = saves.find((r) => r.error);
       if (saveErr) reportSave(saveErr, 'Balance');
     }
@@ -2014,6 +2305,7 @@ export function App() {
   );
 
   return (
+    <FeeAccess.Provider value={canViewFees}>
     <div className="h-screen w-screen overflow-hidden flex bg-canvas text-fg">
       {updateBanner}
       {toast && (
@@ -2034,14 +2326,15 @@ export function App() {
         selectedStaffId={selectedStaffId}
         setSelectedStaffId={setSelectedStaffId}
         canViewFees={canViewFees}
-        monthlyTaskCount={monthlyWorkTasks.length}
-        quarterlyTaskCount={quarterlyTasks.length}
-        itrCount={combinedAnnualFilings.length}
-        otherAssignmentsCount={otherAssignmentTasks.length}
+        monthlyTaskCount={monthlyWorkTasks.filter((t) => isOpen(t.status)).length}
+        quarterlyTaskCount={quarterlyTasks.filter((t) => isOpen(t.status)).length}
+        itrCount={combinedAnnualFilings.filter((i) => isOpen(i.status)).length}
+        otherAssignmentsCount={otherAssignmentTasks.filter((t) => isOpen(t.status)).length}
         totalClientsCount={activeClients.length}
         debtorsCount={debtors.filter((d) => d.currentBalance > 0).length}
         invoicesCount={billings.length}
         gstOverdueCount={gstOverdueCount}
+        dscExpiringCount={dscRecords.filter((d) => ['expired', 'soon'].includes(dscState(d).state)).length}
         unassignedTicketsCount={tickets.filter((t) => t.status === 'Unassigned').length}
         isMobileOpen={isMobileSidebarOpen}
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
@@ -2063,7 +2356,7 @@ export function App() {
           onSelectTheme={setActiveTheme}
           colourAccents={colourAccents}
           onToggleColourAccents={setColourAccents}
-          onRefreshData={!LOCAL_MODE ? () => loadAll(true).then(() => showToast('Synced latest data')) : undefined}
+          onRefreshData={!LOCAL_MODE ? () => loadAll(true).then((ok) => showToast(ok ? 'Showing the latest data' : 'Could not refresh. Check your internet connection and try again.', !ok)) : undefined}
           onOpenNewTask={() => {
             setInitialTaskCategory('monthly');
             setInitialTaskService(undefined);
@@ -2101,7 +2394,10 @@ export function App() {
                   currentUser={currentUser}
                   totalClients={activeClients.length}
                   monthlyTasks={monthlyTasks}
-                  itrFilings={combinedAnnualFilings}
+                  itrFilings={itrFilings}
+                  tickets={tickets}
+                  dscRecords={dscRecords}
+                  billings={canViewFees ? billings : []}
                   debtors={canViewFees ? debtors : []}
                   showFees={canViewFees}
                   staffList={staffList}
@@ -2111,14 +2407,18 @@ export function App() {
                   onFilterStaff={(staffId) => setSelectedStaffId(staffId)}
                 />
                 <ComplianceTaskManager
-                  onEditTask={handleEditTask}
+                  title="Work to do"
+                  section="dashboard"
+                  allPeriodsLabel="All periods"
                   tasks={monthlyTasks}
                   staffList={staffList}
                   selectedStaffId={selectedStaffId}
                   filingTypes={practiceConfigs.filing_types}
                   dueSoonDays={preferences.dueSoonDays}
                   onUpdateStatus={handleUpdateMonthlyStatus}
-                  onDelete={isAdmin ? handleDeleteTask : undefined}
+                  onSetPriority={handleSetPriority}
+                  onEditTask={handleEditTask}
+                  onBulkDelete={isAdmin ? handleBulkDeleteTasks : undefined}
                   onOpenWhatsApp={(task) => openWhatsApp({ task })}
                   onSelectClient={handleSelectClient}
                 />
@@ -2139,249 +2439,53 @@ export function App() {
 
             {activeTab === 'monthly' && (
               <ComplianceTaskManager
-                onEditTask={handleEditTask}
+                key="monthly"
+                section="monthly"
+                title="Monthly Compliance"
                 tasks={monthlyWorkTasks}
                 staffList={staffList}
                 selectedStaffId={selectedStaffId}
-                section="monthly"
-                title="Monthly Compliance"
-                description={`${monthlyWorkTasks.length} tasks · Monthly GST, TDS and payroll returns`}
-                serviceTabs={['All', 'GST', 'TDS Payment', 'PF Filing', 'ESI Filing', 'Accounting and Bookkeeping', 'Monthly MIS Report']}
+                serviceTabs={['GST', 'TDS Payment', 'PF Filing', 'ESI Filing', 'Accounting and Bookkeeping', 'Monthly MIS Report']}
                 activeServiceTab={activeMonthlyServiceTab}
                 onServiceTabChange={setActiveMonthlyServiceTab}
-                hideServiceTabs={isMonthlyServiceScoped}
-                filingTypes={practiceConfigs.filing_types}
+                filingTypes={['GSTR-1 (Sales)', 'GSTR-3B (Summary)']}
                 dueSoonDays={preferences.dueSoonDays}
                 onUpdateStatus={handleUpdateMonthlyStatus}
-                onDelete={isAdmin ? handleDeleteTask : undefined}
+                onSetPriority={handleSetPriority}
+                onEditTask={handleEditTask}
                 onBulkDelete={isAdmin ? handleBulkDeleteTasks : undefined}
                 onOpenWhatsApp={(task) => openWhatsApp({ task })}
                 onSelectClient={handleSelectClient}
                 onAddNewTask={(service) => handleOpenNewTaskWithService('monthly', service, true)}
-                onBulkGenerateInvoices={canViewFees ? handleBulkGenerateInvoices : undefined}
-                dueDayConfig={{
-                  gstr1: preferences.gstr1DueDay ?? 11,
-                  gstr3b: preferences.gstr3bDueDay ?? 20,
-                  tds: preferences.tdsDueDay ?? 7,
-                }}
-                getGenerateTargets={(period) => {
-                  const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-                  const [mon, yr] = period.split(/\s+/);
-                  const idx = MONTHS.indexOf((mon || '').slice(0, 3).toLowerCase());
-                  const key = idx >= 0 && yr ? `${yr}-${String(idx + 1).padStart(2, '0')}` : currentMonthKey();
-                  const names = (cat: MasterDataCategory) =>
-                    Array.from(
-                      new Map(
-                        masterData
-                          .filter((r) => r.category === cat && isVisibleInPeriod(r, key))
-                          .map((r) => [r.clientName.trim().toLowerCase(), r.clientName.trim()])
-                      ).values()
-                    ).sort((a, b) => a.localeCompare(b));
-                  return { gst: names('monthly-gst'), tds: names('quarterly-tds') };
-                }}
-                onGenerateMonthTasks={async ({ period, includeGstr1, includeGstr3b, includeTds }) => {
-                  const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-                  const [monName, yrStr] = period.split(/\s+/);
-                  const mIdx = MONTH_SHORT.findIndex((m) => m.toLowerCase() === (monName || '').slice(0, 3).toLowerCase());
-                  const periodKey =
-                    mIdx >= 0 && yrStr ? `${yrStr}-${String(mIdx + 1).padStart(2, '0')}` : currentMonthKey();
-                  const dueMonthKey = nextMonthKey(periodKey);
-
-                  const dueIso = (day: number) => `${dueMonthKey}-${String(Math.max(1, Math.min(28, day))).padStart(2, '0')}`;
-                  const daysFromIstToday = (iso: string) => {
-                    const istNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-                    istNow.setHours(0, 0, 0, 0);
-                    const [y, m, d] = iso.split('-').map(Number);
-                    const target = new Date(y, (m || 1) - 1, d || 1);
-                    return Math.round((target.getTime() - istNow.getTime()) / 86400000);
-                  };
-
-                  const gstr1Due = dueIso(preferences.gstr1DueDay ?? 11);
-                  const gstr3bDue = dueIso(preferences.gstr3bDueDay ?? 20);
-                  const tdsDue = dueIso(preferences.tdsDueDay ?? 7);
-
-                  // Active Monthly GST clients from Master Data
-                  const mdGst = masterData.filter((r) => r.category === 'monthly-gst' && isVisibleInPeriod(r, periodKey));
-                  const gstTargets: { name: string; clientId: string; gstin: string; phone: string; staffId: string; taxPayable: number }[] = [];
-                  const seenGst = new Set<string>();
-
-                  for (const r of mdGst) {
-                    const key = r.clientName.trim().toLowerCase();
-                    if (seenGst.has(key)) continue;
-                    seenGst.add(key);
-                    const matched = clients.find(
-                      (c) => (c.tradeName || '').trim().toLowerCase() === key || (c.name || '').trim().toLowerCase() === key
-                    );
-                    const vals = getValuesForPeriod(r, periodKey);
-                    gstTargets.push({
-                      name: r.clientName,
-                      clientId: matched?.id || '',
-                      gstin: matched?.gstin || '',
-                      phone: matched?.phone || '',
-                      staffId: matched?.assignedStaffId || staffList[0]?.id || '',
-                      taxPayable: vals.taxPayable || 0,
-                    });
-                  }
-                  // Only the Monthly GST list in Master Data (what the Monthly GST tab shows) is used.
-                  // The directory's "Monthly GST" flag is not, since it was ticked by default on new clients.
-
-                  const existingKeys = new Set<string>();
-                  for (const t of monthlyTasks) {
-                    const cn = (t.clientName || '').trim().toLowerCase();
-                    const tn = (t.tradeName || '').trim().toLowerCase();
-                    if (cn) existingKeys.add(`${cn}::${t.filingType}::${t.period}`);
-                    if (tn) existingKeys.add(`${tn}::${t.filingType}::${t.period}`);
-                  }
-
-                  const toCreate: MonthlyTask[] = [];
-                  const enqueue = (
-                    target: { name: string; clientId: string; gstin: string; phone: string; staffId: string; taxPayable: number },
-                    filingType: string,
-                    dueDate: string
-                  ) => {
-                    const k = `${target.name.trim().toLowerCase()}::${filingType}::${period}`;
-                    if (existingKeys.has(k)) return;
-                    existingKeys.add(k);
-                    const days = daysFromIstToday(dueDate);
-                    toCreate.push({
-                      id: `task-gen-${Date.now()}-${toCreate.length}-${Math.random().toString(36).slice(2, 6)}`,
-                      clientId: target.clientId,
-                      clientName: target.name,
-                      tradeName: target.name,
-                      gstin: target.gstin,
-                      phone: target.phone,
-                      category: 'monthly',
-                      filingType,
-                      period,
-                      dueDate,
-                      daysRemaining: days,
-                      status: days < 0 ? 'Overdue' : 'Docs Pending',
-                      docsReceived: false,
-                      assignedStaffId: target.staffId,
-                      taxPayable: target.taxPayable || undefined,
-                      lastUpdated: localIsoDate(),
-                    });
-                  };
-
-                  if (includeGstr1) {
-                    for (const t of gstTargets) enqueue(t, 'GSTR-1 (Sales)', gstr1Due);
-                  }
-                  if (includeGstr3b) {
-                    for (const t of gstTargets) enqueue(t, 'GSTR-3B (Summary)', gstr3bDue);
-                  }
-                  if (includeTds) {
-                    const mdTds = masterData.filter((r) => r.category === 'quarterly-tds' && isVisibleInPeriod(r, periodKey));
-                    // Only clients on the TDS list in Master Data; never every GST client.
-                    const tdsSource = mdTds.map((r) => {
-                          const tkey = r.clientName.trim().toLowerCase();
-                          const matched = clients.find(
-                            (c) => (c.tradeName || '').trim().toLowerCase() === tkey || (c.name || '').trim().toLowerCase() === tkey
-                          );
-                          return {
-                            name: r.clientName,
-                            clientId: matched?.id || '',
-                            gstin: matched?.gstin || '',
-                            phone: matched?.phone || '',
-                            staffId: matched?.assignedStaffId || staffList[0]?.id || '',
-                            taxPayable: getValuesForPeriod(r, periodKey).taxPayable || 0,
-                          };
-                        });
-                    for (const t of tdsSource) enqueue(t, 'TDS Payment', tdsDue);
-                  }
-
-                  if (toCreate.length === 0) {
-                    showToast(`All selected tasks for ${period} already exist`);
-                    return 0;
-                  }
-
-                  setMonthlyTasks((prev) => [...toCreate, ...prev]);
-                  const savedResults = await Promise.all(
-                    toCreate.map(async (task) => ({ tempId: task.id, res: await saveTaskToDb(task) }))
-                  );
-                  const idMap = new Map(
-                    savedResults
-                      .filter((x) => x.res.success && x.res.id && x.res.id !== x.tempId)
-                      .map((x) => [x.tempId, x.res.id!])
-                  );
-                  if (idMap.size > 0) {
-                    setMonthlyTasks((prev) =>
-                      prev.map((t) => (idMap.has(t.id) ? { ...t, id: idMap.get(t.id)! } : t))
-                    );
-                  }
-                  const failedCount = savedResults.filter((x) => !x.res.success).length;
-                  if (failedCount > 0) {
-                    showToast(`Generated ${toCreate.length} tasks (${failedCount} failed to sync to cloud — check client links)`, true);
-                  } else {
-                    showToast(`Generated ${toCreate.length} monthly tasks for ${period}`);
-                  }
-                  return toCreate.length;
-                }}
-                onClearGeneratedTasks={
-                  isAdmin
-                    ? async (period) => {
-                        const targets = monthlyTasks.filter(
-                          (t) =>
-                            t.category === 'monthly' &&
-                            t.period === period &&
-                            t.status !== 'Filed' &&
-                            t.status !== 'Completed' &&
-                            !t.arnNumber
-                        );
-                        if (targets.length === 0) return 0;
-                        const removeIds = new Set(targets.map((t) => t.id));
-                        setMonthlyTasks((prev) => prev.filter((t) => !removeIds.has(t.id)));
-                        await Promise.all(targets.map((t) => deleteTaskFromDb(t.id)));
-                        showToast(`Cleared ${targets.length} unfiled tasks for ${period}`);
-                        return targets.length;
-                      }
-                    : undefined
-                }
+                onImportClients={(o) => setImportWork({ category: 'monthly', ...o })}
+                onBulkGenerateInvoices={canEditFees ? handleBulkGenerateInvoices : undefined}
               />
             )}
 
             {activeTab === 'quarterly' && (
               <ComplianceTaskManager
-                onEditTask={handleEditTask}
+                key="quarterly"
+                section="quarterly"
+                title="Quarterly Compliance"
+                allPeriodsLabel="All quarters"
+                periodOptions={quartersOfYear(currentFyRange().fy)}
                 tasks={quarterlyTasks}
                 staffList={staffList}
                 selectedStaffId={selectedStaffId}
-                section="quarterly"
-                title="Quarterly Compliance"
-                description={`${quarterlyTasks.length} tasks · Quarterly GST (QRMP/CMP-08) and TDS returns`}
-                periodOptions={['Q1 (Apr-Jun)', 'Q2 (Jul-Sep)', 'Q3 (Oct-Dec)', 'Q4 (Jan-Mar)']}
-                serviceTabs={['All', 'GST (QRMP / CMP-08)', 'TDS (24Q / 26Q / 27Q)']}
+                serviceTabs={['GST (QRMP / CMP-08)', 'TDS (24Q / 26Q / 27Q)']}
                 activeServiceTab={activeQuarterlyServiceTab}
                 onServiceTabChange={setActiveQuarterlyServiceTab}
-                hideServiceTabs={isQuarterlyServiceScoped}
-                filingTypes={['GST (QRMP / CMP-08)', 'TDS Return (24Q - Salary)', 'TDS Return (26Q - Non-Salary)', 'TDS Return (27Q)', 'CMP-08']}
+                filingTypes={['TDS Return (24Q - Salary)', 'TDS Return (26Q - Non-Salary)', 'TDS Return (27Q)']}
                 dueSoonDays={preferences.dueSoonDays}
                 onUpdateStatus={handleUpdateMonthlyStatus}
-                onDelete={isAdmin ? handleDeleteTask : undefined}
+                onSetPriority={handleSetPriority}
+                onEditTask={handleEditTask}
                 onBulkDelete={isAdmin ? handleBulkDeleteTasks : undefined}
                 onOpenWhatsApp={(task) => openWhatsApp({ task })}
                 onSelectClient={handleSelectClient}
                 onAddNewTask={(service) => handleOpenNewTaskWithService('quarterly', service, true)}
-                onBulkGenerateInvoices={canViewFees ? handleBulkGenerateInvoices : undefined}
-                onClearGeneratedTasks={
-                  isAdmin
-                    ? async (period) => {
-                        const targets = monthlyTasks.filter(
-                          (t) =>
-                            t.category === 'quarterly' &&
-                            t.period === period &&
-                            t.status !== 'Filed' &&
-                            t.status !== 'Completed' &&
-                            !t.arnNumber
-                        );
-                        if (targets.length === 0) return 0;
-                        const removeIds = new Set(targets.map((t) => t.id));
-                        setMonthlyTasks((prev) => prev.filter((t) => !removeIds.has(t.id)));
-                        await Promise.all(targets.map((t) => deleteTaskFromDb(t.id)));
-                        showToast(`Cleared ${targets.length} unfiled tasks for ${period}`);
-                        return targets.length;
-                      }
-                    : undefined
-                }
+                onImportClients={(o) => setImportWork({ category: 'quarterly', ...o })}
+                onBulkGenerateInvoices={canEditFees ? handleBulkGenerateInvoices : undefined}
               />
             )}
 
@@ -2392,6 +2496,7 @@ export function App() {
                 selectedStaffId={selectedStaffId}
                 isAdmin={isAdmin}
                 onUpdateStatus={handleUpdateMonthlyStatus}
+                onSetPriority={handleSetPriority}
                 onDelete={isAdmin ? handleDeleteTask : undefined}
                 onOpenWhatsApp={(task) => openWhatsApp({ task })}
                 onSelectClient={handleSelectClient}
@@ -2406,21 +2511,22 @@ export function App() {
                 title="Annual Compliance"
                 itrFilings={combinedAnnualFilings}
                 staffList={staffList}
-                clients={activeClients}
                 selectedStaffId={selectedStaffId}
-                assessmentYear={`AY ${preferences.financialYear}`}
                 dueSoonDays={preferences.itrDueSoonDays}
-                activePillarTab={activeAnnualPillarTab}
-                onPillarTabChange={setActiveAnnualPillarTab}
-                activeSubTab={activeAnnualSubTab}
-                onSubTabChange={setActiveAnnualSubTab}
+                activeGroup={activeAnnualPillarTab}
+                activeSub={activeAnnualSubTab}
+                onGroupChange={(group, sub) => {
+                  setActiveAnnualPillarTab(group);
+                  setActiveAnnualSubTab(sub);
+                }}
                 onOpenWhatsApp={(itr) => openWhatsApp({ itr })}
                 onSelectClient={handleSelectClient}
                 onUpdateITRStatus={handleUpdateITRStatus}
+                onSetPriority={handleSetPriority}
                 onEditITR={handleEditITR}
-                onAddITR={handleAddITR}
                 onAddNewTask={(service) => handleOpenNewTaskWithService('annual', service, true)}
-                onDelete={isAdmin ? handleDeleteITR : undefined}
+                onImportClients={(o) => setImportWork({ category: 'annual', ...o })}
+                onDelete={isAdmin ? handleDeleteAnnual : undefined}
               />
             )}
 
@@ -2453,120 +2559,38 @@ export function App() {
               <MasterDataManager
                 records={masterData}
                 clients={clients}
-                debtors={debtors}
+                debtors={canViewFees ? debtors : []}
                 canEdit={Boolean(currentUser)}
                 onImportToClients={isAdmin ? async (items) => {
-                  const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
-                  let nextCodeNum = clients.reduce((max, c) => {
-                    const m = /^C-(\d+)$/i.exec((c.clientCode || '').trim());
-                    return m ? Math.max(max, parseInt(m[1], 10)) : max;
-                  }, 0);
-                  let nextSNo = debtors.reduce((max, d) => Math.max(max, d.sNo || 0), 0);
-                  const workingDebtors = [...debtors];
-                  let importedCount = 0;
-
-                  for (const { record, outstandingAmount } of items) {
-                    nextCodeNum += 1;
-                    const tempId = `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-                    const newClient: Client = {
-                      id: tempId,
-                      clientCode: `C-${String(nextCodeNum).padStart(3, '0')}`,
-                      name: record.clientName,
-                      tradeName: record.clientName,
-                      entityType: (record.legalConstitution as any) || 'Proprietorship',
-                      gstin: record.category === 'monthly-gst' && record.username ? record.username : '',
-                      pan: record.category !== 'monthly-gst' && record.username ? record.username : '',
-                      contactPerson: '',
-                      phone: '',
-                      email: record.email || '',
-                      city: 'Kochi',
-                      isRecurringGST: record.category === 'monthly-gst',
-                      isRecurringStatutory: false,
-                      monthlyAuditFee: 0,
-                      assignedStaffId: staffList[0]?.id || 'staff-ameen',
-                      oneDriveFolderUrl: FIRM_ONEDRIVE_ROOT_URL,
-                      status: 'Active',
-                      gstUsername: record.category === 'monthly-gst' ? record.username : undefined,
-                      gstPassword: record.category === 'monthly-gst' ? record.password : undefined,
-                      itUsername: record.category !== 'monthly-gst' ? record.username : undefined,
-                      itPassword: record.category !== 'monthly-gst' ? record.password : undefined,
-                    };
-                    setClients((prev) => [newClient, ...prev]);
-                    const cRes = await saveClientToDb(newClient);
-                    if (!cRes.success || cRes.error) {
-                      showToast(`Could not import ${newClient.tradeName}: ${cRes.error}`, true);
-                      continue;
-                    }
-                    const persistedClient = cRes.id && cRes.id !== tempId ? { ...newClient, id: cRes.id } : newClient;
-                    if (persistedClient.id !== tempId) {
-                      setClients((prev) => prev.map((c) => (c.id === tempId ? persistedClient : c)));
-                    }
-                    importedCount += 1;
-
-                    const existingDebtor = findDebtorForClient(workingDebtors, persistedClient);
-                    if (existingDebtor) {
-                      let nextDebtor: DebtorRecord = {
-                        ...existingDebtor,
-                        clientId: persistedClient.id,
-                      };
-                      if (outstandingAmount > 0 && nextDebtor.currentBalance !== outstandingAmount) {
-                        nextDebtor = setDebtorBalance(nextDebtor, outstandingAmount, targetMonth);
-                      }
-                      const idx = workingDebtors.findIndex((d) => d.id === existingDebtor.id);
-                      if (idx >= 0) workingDebtors[idx] = nextDebtor;
-                      setDebtors((prev) => prev.map((d) => (d.id === nextDebtor.id ? nextDebtor : d)));
-                      const dRes = await saveDebtorToDb(nextDebtor);
-                      reportSave(dRes, 'Balance');
-                    } else {
-                      nextSNo += 1;
-                      const debtor = createDebtorFromClient(persistedClient, nextSNo, staffList, targetMonth, outstandingAmount);
-                      workingDebtors.push(debtor);
-                      setDebtors((prev) => [...prev, debtor]);
-                      const dRes = await saveDebtorToDb(debtor);
-                      if (dRes.id && dRes.id !== debtor.id) {
-                        const assignedDebId = dRes.id;
-                        debtor.id = assignedDebId;
-                        setDebtors((prev) => prev.map((d) => (d.id === debtor.id || d.clientId === persistedClient.id ? { ...d, id: assignedDebId } : d)));
-                      }
-                      reportSave(dRes, 'Balance');
-                    }
-                  }
-                  showToast(`Imported ${importedCount} client(s) to Clients`);
-                } : undefined}
-                onSaveRecord={async (rec) => {
-                  setMasterData((prev) => {
-                    const exists = prev.some((x) => x.id === rec.id);
-                    return exists ? prev.map((x) => (x.id === rec.id ? rec : x)) : [...prev, rec];
-                  });
-                  const res = await saveMasterDataRecordToDb(rec);
-                  if (res.error) showToast(`Saved locally (${res.error})`);
-                }}
-                onBulkSaveRecords={async (recs) => {
-                  setMasterData((prev) => {
-                    const map = new Map(prev.map((x) => [x.id, x]));
-                    for (const r of recs) map.set(r.id, r);
-                    return Array.from(map.values());
-                  });
-                  const res = await bulkSaveMasterDataToDb(recs);
-                  showToast(
-                    res.error
-                      ? `Imported ${recs.length} clients locally (${res.error})`
-                      : `Imported ${recs.length} clients to Master Data`
+                  const { added, failed } = await addMissingClients(
+                    items.map(({ record, outstandingAmount }) => ({ name: record.clientName, record, outstanding: outstandingAmount }))
                   );
+                  if (failed.length > 0) showToast(`${added.length} added. ${failed.length} not saved: ${failed[0]}`, true);
+                  else showToast(`${added.length} ${added.length === 1 ? 'client' : 'clients'} added to Clients`);
+                } : undefined}
+                credentials={credentials}
+                onSaveRecord={async (rec) => {
+                  const before = masterData.find((x) => x.id === rec.id);
+                  setMasterData((prev) => (before ? prev.map((x) => (x.id === rec.id ? { ...rec, password: '' } : x)) : [...prev, { ...rec, password: '' }]));
+                  const res = await saveMasterDataRecordToDb(rec);
+                  if (res.error) {
+                    setMasterData((prev) => (before ? prev.map((x) => (x.id === rec.id ? before : x)) : prev.filter((x) => x.id !== rec.id)));
+                    reportSave(res, 'Master Data');
+                  } else if (rec.password) refreshCredentials();
                 }}
+                onBulkSaveRecords={handleImportMasterData}
                 onDeleteRecord={async (id) => {
-                  setMasterData((prev) => prev.filter((x) => x.id !== id));
                   const res = await deleteMasterDataRecordFromDb(id);
-                  reportSave(res, 'Master Data deletion');
-                  if (!res.error) showToast('Client removed from Master Data');
+                  if (res.error) return reportSave(res, 'Master Data deletion');
+                  setMasterData((prev) => prev.filter((x) => x.id !== id));
+                  showToast('Client removed from Master Data');
                 }}
                 onStartNextPeriod={async (category: MasterDataCategory, nextKey: string) => {
                   const nextAll = startNextMasterPeriod(masterData, category, nextKey);
+                  const res = await bulkSaveMasterDataToDb(nextAll.filter((r) => r.category === category));
+                  if (res.error) return reportSave(res, 'New period');
                   setMasterData(nextAll);
-                  const changed = nextAll.filter((r) => r.category === category);
-                  const res = await bulkSaveMasterDataToDb(changed);
-                  reportSave(res, 'Master Data rollover');
-                  if (!res.error) showToast(`Started ${nextKey} · Active clients carried forward`);
+                  showToast(`Started ${nextKey}. Active clients carried forward.`);
                 }}
               />
             )}
@@ -2588,22 +2612,6 @@ export function App() {
                     setIsInvoiceModalOpen(true);
                   }}
                   onReceivePayment={handleReceiveInvoicePayment}
-                  onUpdateBilling={async (updated) => {
-                    const prev = billings;
-                    setBillings((cur) =>
-                      cur.map((b) =>
-                        (updated.id && b.id === updated.id) ||
-                        (updated.invoiceNumber && b.invoiceNumber === updated.invoiceNumber)
-                          ? updated
-                          : b
-                      )
-                    );
-                    const res = await saveBillingToDb(updated);
-                    if (res.error) {
-                      setBillings(prev);
-                      reportSave(res, 'Invoice');
-                    }
-                  }}
                   onDeleteBilling={isAdmin ? handleDeleteBilling : undefined}
                   onBulkDeleteBillings={isAdmin ? handleBulkDeleteBillings : undefined}
                 />
@@ -2644,6 +2652,7 @@ export function App() {
                   tickets={tickets}
                   staffList={staffList}
                   selectedStaffId={selectedStaffId}
+                  currentStaffId={currentUser.id}
                   onAssignToStaff={handleAssignTicket}
                   onUpdateStatus={handleUpdateTicketStatus}
                   onEditTicket={handleEditTicket}
@@ -2652,15 +2661,44 @@ export function App() {
                   onOpenWhatsAppForTicket={(ticket) => openWhatsApp({ ticket })}
                   onSelectClient={handleSelectClient}
                 />
-                <StaffWorkloadView
+                {SHOW_OWNER && <StaffWorkloadView
                   staffList={staffList}
                   tasks={monthlyTasks}
                   onSelectStaff={(id) => {
                     setSelectedStaffId(id);
                     setActiveTab('monthly');
                   }}
-                />
+                />}
               </div>
+            )}
+
+            {activeTab === 'passwords' && (
+              <PasswordManager
+                credentials={credentials}
+                clients={activeClients}
+                masterData={masterData}
+                ready={vaultReady}
+                isAdmin={isAdmin}
+                onChanged={refreshCredentials}
+                onToast={showToast}
+              />
+            )}
+
+            {activeTab === 'dsc' && (
+              <DscTracker
+                records={dscRecords}
+                clients={activeClients}
+                staffList={staffList}
+                ready={vaultReady}
+                isAdmin={isAdmin}
+                onChanged={async () => {
+                  const res = await fetchDscRecords();
+                  if (res.error) return showToast(`DSC list could not be loaded: ${res.error}`, true);
+                  setDscRecords(res.items);
+                }}
+                onToast={showToast}
+                onLog={(action, details, clientName) => addActivityLog(action, details, clientName, 'Client')}
+              />
             )}
 
             {activeTab === 'employees' &&
@@ -2741,19 +2779,7 @@ export function App() {
                     tickets={tickets}
                     activityLogs={activityLogs}
                     masterData={masterData}
-                    onImportMasterData={async (recs) => {
-                      setMasterData((prev) => {
-                        const map = new Map(prev.map((x) => [x.id, x]));
-                        for (const r of recs) map.set(r.id, r);
-                        return Array.from(map.values());
-                      });
-                      const res = await bulkSaveMasterDataToDb(recs);
-                      showToast(
-                        res.error
-                          ? `Imported ${recs.length} clients locally (${res.error})`
-                          : `Imported ${recs.length} clients to Master Data`
-                      );
-                    }}
+                    onImportMasterData={handleImportMasterData}
                     onImportDebtors={handleImportDebtors}
                     onBackupDownloaded={(format) => addActivityLog('Backup downloaded', `Full data backup (${format})`, undefined, 'Security')}
                     isConnected={!LOCAL_MODE}
@@ -2810,8 +2836,9 @@ export function App() {
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
         client={selectedClient ? clientsForDisplay.find((c) => c.id === selectedClient.id) || selectedClient : null}
-        task={selectedClient ? monthlyTasks.find((t) => t.clientId === selectedClient.id) : null}
-        itrFiling={selectedClient ? combinedAnnualFilings.find((i) => i.clientId === selectedClient.id || i.clientName === selectedClient.name) : null}
+        task={selectedClient ? byPriorityFirst(monthlyTasks.filter((t) => t.clientId === selectedClient.id)) : null}
+        itrFiling={selectedClient ? byPriorityFirst(combinedAnnualFilings.filter((i) => i.clientId === selectedClient.id || i.clientName === selectedClient.name)) : null}
+        credentials={credentials}
         debtor={selectedClient && canViewFees ? findDebtorForClient(debtors, selectedClient) || null : null}
         staff={selectedClient ? staffList.find((s) => s.id === selectedClient.assignedStaffId) : null}
         tickets={tickets}
@@ -2853,6 +2880,7 @@ export function App() {
       />
 
       <NewTaskModal
+        dueDays={returnDueDays}
         isOpen={isNewTaskOpen}
         onClose={() => {
           setIsNewTaskOpen(false);
@@ -2869,6 +2897,26 @@ export function App() {
         onAddClient={handleAddNewClient}
         entityTypes={practiceConfigs.entity_types}
       />
+
+      {importWork && (
+        <ImportClientsModal
+          category={importWork.category}
+          initialPeriod={importWork.period || importDefaultPeriod[importWork.category]}
+          periods={
+            importWork.period && !importPeriods[importWork.category].includes(importWork.period)
+              ? [importWork.period, ...importPeriods[importWork.category]]
+              : importPeriods[importWork.category]
+          }
+          initialService={importWork.service}
+          clients={activeClients}
+          debtors={canViewFees ? debtors : []}
+          masterData={masterData}
+          tasks={monthlyTasks}
+          dueDays={returnDueDays}
+          onImport={handleImportWork}
+          onClose={() => setImportWork(null)}
+        />
+      )}
 
       <NewTicketModal
         isOpen={isNewTicketOpen}
@@ -2897,7 +2945,7 @@ export function App() {
         onAddClient={handleAddNewClient}
         preferences={invoicePreferences}
         firmProfile={firmProfile}
-        onRecordBilling={handleRecordBilling}
+        onRecordBilling={canEditFees ? handleRecordBilling : undefined}
       />
 
       {editingClient && (
@@ -2912,6 +2960,7 @@ export function App() {
         />
       )}
     </div>
+    </FeeAccess.Provider>
   );
 }
 

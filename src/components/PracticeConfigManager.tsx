@@ -67,7 +67,7 @@ interface PracticeConfigManagerProps {
   tickets?: StaffTicket[];
   activityLogs?: ActivityLog[];
   masterData?: MasterDataRecord[];
-  onImportMasterData?: (records: MasterDataRecord[]) => Promise<void> | void;
+  onImportMasterData?: (records: MasterDataRecord[]) => Promise<boolean | void> | void;
   onImportDebtors?: (result: DebtorWorkbookResult) => Promise<{ error?: string } | void> | void;
   /** Records the download in the audit trail. */
   onBackupDownloaded?: (format: 'Excel' | 'JSON') => void;
@@ -1052,8 +1052,8 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
                                 }
                               }
                               const unique = Array.from(new Map(touched.map((r) => [r.id, r])).values());
-                              await onImportMasterData(unique);
-                              showBackupMsg(`Imported ${unique.length} Master Data rows`);
+                              const saved = await onImportMasterData(unique);
+                              if (saved !== false) showBackupMsg(`Imported ${unique.length} Master Data rows`);
                             } catch (err: any) {
                               showBackupMsg(err?.message || 'Master Data import failed', true);
                             }

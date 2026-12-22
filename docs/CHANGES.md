@@ -3,7 +3,7 @@
 Audience: developers and AI coding agents (Claude, Gemini, …) continuing work on this repository.
 Read this together with `AGENTS.md` (design and domain rules) before changing anything.
 
-Last updated: 5 November 2026.
+Last updated: 23 December 2026.
 
 ---
 
@@ -269,10 +269,25 @@ Dropdown lists remain in `practice_configs`.
 * **Master Data import fixed:** Rendered the missing hidden `<input type="file" ref={fileRef} />` in `MasterDataManager.tsx` so `Import Excel` works; `masterDataWorkbook.ts` matches exact column headers before substring fallback (prevents `Company` matching `pan`), parses `(5,000)` accounting negatives, and stamps each imported sheet with the period key matching its own cadence.
 * **Edge Function & sign-out hardening:** `admin-users` matches profiles by `auth_user_id` on create (with orphan cleanup on failure), requires an explicit boolean on `set_status` (updating `profiles` before banning Auth), and clears `tickets.logged_by_staff_id` on delete. `App.tsx` clears all in-memory data arrays on sign-out and awaits the sign-out audit log.
 
+## 6j. Client changes: priority, import, passwords, DSC, invoices, staff access (23 Dec 2026)
+
+**Database: run migrations 015 to 018, in order, before deploying this version.** 019 removes the old readable passwords and cannot be undone: run it only when the owner approves it separately.
+
+* **Work pages** open on *Open*; finished work is under *Completed*. Every client and period is its own row with a period tag. Priority (`High` / `Medium`) is set by hand from the flag beside the client. Statuses go through `utils/work.ts`: use `isDone` / `isOverdue`, never compare status strings.
+* **Import Clients** (Monthly, Quarterly, Annual) replaces "Generate Month Tasks": tick people from Clients, Debtors or Master Data. Returns a client already has are skipped; people missing from Clients are added.
+* **Password Manager** (`services/vaultService.ts`, migration 016): passwords are encrypted in the database with a key in Supabase Vault. The app asks for one at a time through `credential_reveal`, which records who asked. Everyone signed in may view; only administrators delete, restore or read the log. Excel exports no longer contain passwords.
+* **DSC Tracker** (`dsc_records`, migration 015): tag colour, holder, expiry and who has the USB.
+* **Invoices**: period, service, payment and payment-mode filters; the figures always add up the listed invoices (`utils/invoiceStats.ts`); month-by-month totals; finished returns not billed yet.
+* **Overview**: each person chooses up to six figures (`utils/overviewKpis.ts`, kept in that browser).
+* **Hidden, not removed**: `config/features.ts` has `SHOW_OWNER` and `SHOW_MASTER_AMOUNTS`.
+* **Fee access**: amounts the firm charges are hidden through `useFeeAccess()` (`utils/feeAccess.ts`) for staff without it. Recording payments needs both permissions. The database still sends `clients.monthly_audit_fee` and `tasks.estimated_fee` to every signed-in person.
+* **Adding at the same time**: a new client or call whose number was just used by someone else takes the next free one. Before, a new client could replace the other person's.
+* **Restore from a downloaded JSON** puts tasks, returns and calls back under their own ids instead of adding second copies.
+* Tests: `npm test` (logic), `npm run test:selenium` and `npm run test:roles` (sample server on port 3001). In sample mode `?as=staff`, `?as=staff-view` and `?as=staff-fees` open the CRM as staff.
+
 ## 7. Known gaps / next steps
 * Bulk delete, and undo for deletes (use Archive when in doubt).
 * `src/utils/whatsapp.ts`: only `sendToGroup` is used; the other helpers are unused.
-* Restore from a backup file (backups can be downloaded but not uploaded back).
 * Clients, tasks and ITR rows still use the original `schema.sql` columns; tasks and ITR require
   a client selected from the Clients list.
 * GST returns are stored in the new `gst_returns` table but there is no "add GST return" form yet.

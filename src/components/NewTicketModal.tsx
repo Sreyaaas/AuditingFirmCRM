@@ -20,9 +20,9 @@ const NewTicketModalForm: React.FC<NewTicketModalProps> = ({
   onAddTicket,
   currentStaffId,
 }) => {
-  const [selectedClientId, setSelectedClientId] = useState<string>(clients[0]?.id || '');
+  const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [callerName, setCallerName] = useState('');
-  const [callerPhone, setCallerPhone] = useState(clients[0]?.phone || '');
+  const [callerPhone, setCallerPhone] = useState('');
   const [callType, setCallType] = useState<StaffTicket['callType']>('Inbound Phone Call');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
@@ -47,7 +47,8 @@ const NewTicketModalForm: React.FC<NewTicketModalProps> = ({
 
     const newTicket: StaffTicket = {
       id: `ticket-${Date.now()}`,
-      ticketNo: `TK-${Math.floor(1089 + Math.random() * 900)}`,
+      // The app gives the next free number when it saves the call.
+      ticketNo: '',
       clientId: client.id,
       clientName: client.name,
       tradeName: client.tradeName,
@@ -89,8 +90,9 @@ const NewTicketModalForm: React.FC<NewTicketModalProps> = ({
       }
     >
       <form id="new-ticket-form" onSubmit={handleSubmit} className="space-y-4">
-        <Field label="Client">
-          <Select value={selectedClientId} onChange={(e) => handleClientChange(e.target.value)}>
+        <Field label="Client" required>
+          <Select required value={selectedClientId} onChange={(e) => handleClientChange(e.target.value)}>
+            <option value="">Select a client…</option>
             {clients.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.tradeName} · {c.clientCode}
@@ -141,6 +143,7 @@ const NewTicketModalForm: React.FC<NewTicketModalProps> = ({
             <Select value={priority} onChange={(e) => setPriority(e.target.value as TicketPriority)}>
               <option value="Urgent">Urgent</option>
               <option value="High">High</option>
+              <option value="Medium">Medium</option>
               <option value="Normal">Normal</option>
               <option value="Low">Low</option>
             </Select>

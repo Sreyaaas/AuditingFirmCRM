@@ -13,6 +13,8 @@ import {
   Settings2,
   Receipt,
   Database,
+  KeyRound,
+  Usb,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -32,6 +34,8 @@ export const SECTIONS = {
   clients: { label: 'Clients', icon: Building2, hue: 1 },
   'master-data': { label: 'Master Data', icon: Database, hue: 7 },
   debtors: { label: 'Debtors', icon: Wallet, hue: 2 },
+  passwords: { label: 'Password Manager', icon: KeyRound, hue: 0 },
+  dsc: { label: 'DSC Tracker', icon: Usb, hue: 5 },
   staff: { label: 'Calls & Tickets', icon: PhoneCall, hue: 4 },
   employees: { label: 'Team', icon: Users, hue: 7 },
   activity: { label: 'Audit Trail', icon: History, hue: 8 },

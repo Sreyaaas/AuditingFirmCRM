@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Building2, Pencil, Eye, EyeOff } from 'lucide-react';
 import { Button, Field, Input, Modal, Select } from './ui';
 import { Client, StaffMember, EntityType } from '../types/crm';
+import { useFeeAccess } from '../utils/feeAccess';
+import { idsFromUsername } from '../utils/identifiers';
 import { FIRM_ONEDRIVE_ROOT_URL } from '../services/firmConfigService';
 
 export interface NewClientModalProps {
@@ -36,6 +38,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
 
   const [clientCode, setClientCode] = useState(activeClient ? activeClient.clientCode : nextClientCode);
   const [name, setName] = useState(activeClient ? activeClient.name : '');
+  const showFees = useFeeAccess();
   const [tradeName, setTradeName] = useState(activeClient ? activeClient.tradeName : '');
   const [entityType, setEntityType] = useState(activeClient ? activeClient.entityType : (entityTypes[0] || 'Private Limited'));
   const [gstin, setGstin] = useState(activeClient ? activeClient.gstin : '');
@@ -47,8 +50,8 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
   const [secondaryPhone, setSecondaryPhone] = useState(activeClient?.secondaryPhone || '');
   const [email, setEmail] = useState(activeClient ? activeClient.email : '');
   const [city, setCity] = useState(activeClient ? activeClient.city : 'Kochi');
-  const [monthlyAuditFee, setMonthlyAuditFee] = useState<number>(activeClient ? activeClient.monthlyAuditFee : 3000);
-  const [assignedStaffId, setAssignedStaffId] = useState(activeClient ? activeClient.assignedStaffId : (staffList[0]?.id || 'staff-ameen'));
+  const [monthlyAuditFee, setMonthlyAuditFee] = useState<number>(activeClient ? activeClient.monthlyAuditFee : 0);
+  const [assignedStaffId, setAssignedStaffId] = useState(activeClient ? activeClient.assignedStaffId : (staffList[0]?.id || ''));
   const [isRecurringGST, setIsRecurringGST] = useState<boolean>(activeClient ? activeClient.isRecurringGST : false);
   const [isRecurringStatutory, setIsRecurringStatutory] = useState<boolean>(activeClient ? activeClient.isRecurringStatutory : false);
   const [oneDriveFolderUrl, setOneDriveFolderUrl] = useState<string>(activeClient ? activeClient.oneDriveFolderUrl : FIRM_ONEDRIVE_ROOT_URL);
@@ -57,10 +60,10 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
     activeClient && initialDebtorBalance !== undefined ? String(initialDebtorBalance) : ''
   );
   const [gstUsername, setGstUsername] = useState(activeClient?.gstUsername || '');
-  const [gstPassword, setGstPassword] = useState(activeClient?.gstPassword || '');
+  const [gstPassword, setGstPassword] = useState('');
   const [itUsername, setItUsername] = useState(activeClient?.itUsername || '');
-  const [itPassword, setItPassword] = useState(activeClient?.itPassword || '');
-  const [tracesPassword, setTracesPassword] = useState(activeClient?.tracesPassword || '');
+  const [itPassword, setItPassword] = useState('');
+  const [tracesPassword, setTracesPassword] = useState('');
   const [showGstPassword, setShowGstPassword] = useState(false);
   const [showItPassword, setShowItPassword] = useState(false);
   const [showTracesPassword, setShowTracesPassword] = useState(false);
@@ -88,10 +91,10 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
       setOneDriveFolderUrl(activeClient.oneDriveFolderUrl || FIRM_ONEDRIVE_ROOT_URL);
       setStatus(activeClient.status);
       setGstUsername(activeClient.gstUsername || '');
-      setGstPassword(activeClient.gstPassword || '');
+      setGstPassword('');
       setItUsername(activeClient.itUsername || '');
-      setItPassword(activeClient.itPassword || '');
-      setTracesPassword(activeClient.tracesPassword || '');
+      setItPassword('');
+      setTracesPassword('');
       setInitialOutstanding(initialDebtorBalance !== undefined ? String(initialDebtorBalance) : '');
     } else if (isOpen) {
       setClientCode(nextClientCode);
@@ -107,8 +110,8 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
       setSecondaryPhone('');
       setEmail('');
       setCity('Kochi');
-      setMonthlyAuditFee(3000);
-      setAssignedStaffId(staffList[0]?.id || 'staff-ameen');
+      setMonthlyAuditFee(0);
+      setAssignedStaffId(staffList[0]?.id || '');
       setIsRecurringGST(false);
       setIsRecurringStatutory(false);
       setOneDriveFolderUrl(FIRM_ONEDRIVE_ROOT_URL);
@@ -136,7 +139,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
         tradeName: (tradeName.trim() || name.trim()),
         entityType: entityType as EntityType,
         gstin: gstin.trim().toUpperCase(),
-        pan: (pan.trim().toUpperCase() || (gstin.trim().length >= 12 ? gstin.trim().slice(2, 12).toUpperCase() : '')),
+        pan: pan.trim().toUpperCase() || idsFromUsername(gstin).pan,
         contactPerson: contactPerson.trim(),
         phone: phone.trim(),
         partnerName: partnerName.trim() || undefined,
@@ -171,7 +174,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
         tradeName: (tradeName.trim() || name.trim()),
         entityType: entityType as EntityType,
         gstin: gstin.trim().toUpperCase(),
-        pan: (pan.trim().toUpperCase() || (gstin.trim().length >= 12 ? gstin.trim().slice(2, 12).toUpperCase() : '')),
+        pan: pan.trim().toUpperCase() || idsFromUsername(gstin).pan,
         contactPerson: contactPerson.trim(),
         phone: phone.trim(),
         partnerName: partnerName.trim() || undefined,
@@ -309,7 +312,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
                 <option value="Archived">Archived</option>
               </Select>
             </Field>
-            <Field label="Outstanding Amount (₹, Optional)" hint="Syncs opening/current balance in Debtors">
+            {showFees && <Field label="Outstanding amount (₹, optional)" hint="The balance shown in Debtors">
               <Input
                 type="number"
                 min="0"
@@ -318,7 +321,7 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
                 onChange={(e) => setInitialOutstanding(e.target.value)}
                 className="num font-mono"
               />
-            </Field>
+            </Field>}
           </div>
 
           <Field label="SharePoint / OneDrive Folder URL" hint="Cloud folder link for this client's documents">
@@ -333,8 +336,8 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
 
         <section className="space-y-4 pt-5 border-t border-line">
           <div className="flex items-center justify-between">
-            <div className="eyebrow">Government Portal Access (Credentials)</div>
-            <span className="text-2xs text-fg-subtle">Vault records</span>
+            <div className="eyebrow">Portal logins</div>
+            <span className="text-xs text-fg-subtle">Saved encrypted in the Password Manager</span>
           </div>
 
           <div className="space-y-4">
@@ -353,7 +356,8 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
                   <div className="relative">
                     <Input
                       type={showGstPassword ? 'text' : 'password'}
-                      placeholder="••••••••"
+                      autoComplete="new-password"
+                      placeholder={isEditing ? 'Leave blank to keep the saved one' : ''}
                       value={gstPassword}
                       onChange={(e) => setGstPassword(e.target.value)}
                       className="font-mono pr-9"
@@ -386,7 +390,8 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
                   <div className="relative">
                     <Input
                       type={showItPassword ? 'text' : 'password'}
-                      placeholder="••••••••"
+                      autoComplete="new-password"
+                      placeholder={isEditing ? 'Leave blank to keep the saved one' : ''}
                       value={itPassword}
                       onChange={(e) => setItPassword(e.target.value)}
                       className="font-mono pr-9"
@@ -411,7 +416,8 @@ export const NewClientModal: React.FC<NewClientModalProps> = ({
                   <div className="relative">
                     <Input
                       type={showTracesPassword ? 'text' : 'password'}
-                      placeholder="••••••••"
+                      autoComplete="new-password"
+                      placeholder={isEditing ? 'Leave blank to keep the saved one' : ''}
                       value={tracesPassword}
                       onChange={(e) => setTracesPassword(e.target.value)}
                       className="font-mono pr-9"
