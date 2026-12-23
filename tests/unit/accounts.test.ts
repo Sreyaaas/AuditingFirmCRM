@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Client, DebtorRecord, OfficeBillingEntry } from '../../src/types/crm';
-import { findClientForDebtor, findDebtorForBilling, findDebtorForClient } from '../../src/utils/debtors';
+import { autoAdvanceDebtorsToIST, currentMonthKey, findClientForDebtor, findDebtorForBilling, findDebtorForClient } from '../../src/utils/debtors';
 import { expensesByService, feesByService, invoiceHasService, invoicePart, invoiceTotals } from '../../src/utils/invoiceStats';
 import { DEFAULT_INVOICE_SERVICE_TEMPLATES, startingServiceLine } from '../../src/services/firmConfigService';
 import { serviceOf } from '../../src/utils/invoiceStats';
@@ -44,6 +44,21 @@ describe('which account belongs to a client', () => {
     const list = [client('r1', 'Raj'), client('r2', 'Raj')];
     const own = [account('a1', 'Raj Stores', 'r1'), account('a2', 'Raj', 'r2')];
     expect(list.map((c) => findDebtorForClient(own, c, list)?.id)).toEqual(['a1', 'a2']);
+  });
+});
+
+describe('opening a new month', () => {
+  const now = currentMonthKey();
+  const old = (id: string, month: string, opening: number) => ({ ...account(id, id, undefined, opening), months: [{ month, opening, received: 0, billed: 0 }] }) as DebtorRecord;
+  it('brings forward an account that was missed, although the others already have the month', () => {
+    const list = [old('ready', now, 100), old('missed', '2026-08', 700)];
+    const r = autoAdvanceDebtorsToIST(list);
+    expect(r.changed.map((d) => d.id)).toEqual(['missed']);
+    expect(r.updated[0]).toBe(list[0]);
+    const months = r.updated[1].months;
+    expect(months[months.length - 1]).toMatchObject({ month: now, opening: 700, received: 0, billed: 0 });
+    expect(r.updated[1].currentBalance).toBe(700);
+    expect(autoAdvanceDebtorsToIST(r.updated).changed).toEqual([]);
   });
 });
 

@@ -321,6 +321,7 @@ Dropdown lists remain in `practice_configs`.
 * **New invoice**: the first line and amount come from the templates in Settings (`startingServiceLine`): GST for clients with GST work, income tax for the others. It follows the chosen client until it is edited. Nothing of the invoice opened before is kept.
 * **Invoice copies**: Settings → Backup & Import has the folder choice and a guide. Saving to a folder is for administrators only.
 * **Loading**: when the connection drops while the app downloads, `index.html` tries again twice and then shows a message with a button, instead of an empty page. `ErrorBoundary` shows a message when a screen fails. `vercel.json` no longer answers a missing file in `/assets/` with the home page.
+* **New month** (`autoAdvanceDebtorsToIST`): each account is brought to the current month by itself, so one that was missed when the connection dropped catches up at the next load.
 * Tests: `tests/unit/accounts.test.ts`.
 
 ## 7. Known gaps / next steps

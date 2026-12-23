@@ -343,32 +343,26 @@ export const startMonth = (records: DebtorRecord[], key: string): DebtorRecord[]
   records.map((r) => (r.months.some((m) => m.month === key) ? r : recalcDebtor(ensureMonth(r, key))));
 
 /**
- * Automatically advances debtors to the current IST month if their latest month
- * is behind `currentMonthKey()`, stepping through any intermediate months so
- * opening/closing balances carry forward continuously.
+ * Brings every account whose own latest month is behind the current IST month up to it, one month
+ * at a time, so the closing balance is always the next opening balance. Each account is looked at
+ * by itself: one that was missed (the connection dropped while the month was opened) catches up
+ * the next time the CRM loads.
  */
 export const autoAdvanceDebtorsToIST = (
   records: DebtorRecord[]
 ): { updated: DebtorRecord[]; changed: DebtorRecord[]; currentKey: string } => {
   const currentKey = currentMonthKey();
-  if (records.length === 0) return { updated: records, changed: [], currentKey };
-
-  const months = collectMonths(records);
-  let latest = months[months.length - 1];
-  if (!latest || latest >= currentKey) {
-    return { updated: records, changed: [], currentKey };
-  }
-
-  let nextList = records;
-  let guard = 0;
-  while (latest < currentKey && guard < 120) {
-    latest = nextMonthKey(latest);
-    nextList = startMonth(nextList, latest);
-    guard++;
-  }
-
-  const changed = nextList.filter((r, i) => r !== records[i]);
-  return { updated: nextList, changed, currentKey };
+  const updated = records.map((record) => {
+    let latest = collectMonths([record]).pop();
+    let next = record;
+    for (let guard = 0; latest && latest < currentKey && guard < 120; guard++) {
+      latest = nextMonthKey(latest);
+      [next] = startMonth([next], latest);
+    }
+    return next;
+  });
+  const changed = updated.filter((r, i) => r !== records[i]);
+  return { updated: changed.length > 0 ? updated : records, changed, currentKey };
 };
 
 /**
