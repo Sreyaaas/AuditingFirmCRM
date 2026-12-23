@@ -92,6 +92,26 @@ describe('one service on an invoice that covers several', () => {
   });
 });
 
+describe('money by service', () => {
+  const two = (o: Partial<OfficeBillingEntry>) =>
+    bill({ professionalIncome: 1000, natureOfService: 'x', lineItems: [line('GSTR-3B filing', 700), line('ITR filing', 300)], ...o });
+  it('shares a part payment by amount and never loses a rupee', () => {
+    const t = invoiceTotals([two({ billingStatus: 'Partially Paid', receivedAmount: 100.01 }), two({ billingStatus: 'Received', receivedAmount: 1000 }), two({})]);
+    const sum = (k: 'collected' | 'due') => Math.round(t.byService.reduce((n, s) => n + s[k], 0) * 100) / 100;
+    expect(sum('collected')).toBe(t.collected);
+    expect(sum('due')).toBe(t.outstanding);
+    expect(t.byService.find((s) => s.service === 'GST')).toMatchObject({ fees: 2100, collected: 770.01 });
+  });
+  it('counts an advance once, and leaves drafts out', () => {
+    const t = invoiceTotals([two({ advanceReceived: 1500 }), two({ billingStatus: 'Pending' })]);
+    expect(t.drafts).toBe(1);
+    expect(t.byService.reduce((n, s) => n + s.collected, 0)).toBe(1000);
+  });
+  it('knows the office wording for tax paid on behalf of clients', () => {
+    expect(['RCM on rent', 'Self Assessment tax paid', 'Professional fees for Tax', 'Rent agreement drafting'].map(serviceOf)).toEqual(['GST', 'Income Tax', 'Audit', 'Other']);
+  });
+});
+
 describe('first line of a new invoice', () => {
   const T = DEFAULT_INVOICE_SERVICE_TEMPLATES;
   it('uses the office wording for the work the client has', () => {

@@ -317,11 +317,13 @@ Dropdown lists remain in `practice_configs`.
 
 * **Which account belongs to a client** (`findDebtorForClient`, `findClientForDebtor` in `utils/debtors.ts`): the saved link decides only when the account is not clearly somebody else's. An old fault let new clients overwrite older ones, which left accounts linked to the wrong client; their invoices then showed another account's outstanding (often ₹0). Pass `clients` / `debtors` when they are known.
 * **Services on an invoice** (`utils/invoiceStats.ts`): each line is counted under its own service. Only a line that names no work ("Professional fees") takes the invoice's description. `expensesByService` does the same for out-of-pocket expenses, `invoicePart` gives one service's share.
-* **Invoices page**: with a service chosen, the rows and cards show only that service's work, fees and expenses. Due, Collected and Still to collect are for the whole invoice. Pressing the fees or expenses card steps through the services billed in the chosen period.
+* **Invoices page**: with a service chosen, the rows and cards show only that service's work, fees and expenses. Due, Collected and Still to collect are for the whole invoice.
 * **New invoice**: the first line and amount come from the templates in Settings (`startingServiceLine`): GST for clients with GST work, income tax for the others. It follows the chosen client until it is edited. Nothing of the invoice opened before is kept.
 * **Invoice copies**: Settings → Backup & Import has the folder choice and a guide. Saving to a folder is for administrators only.
 * **Loading**: when the connection drops while the app downloads, `index.html` tries again twice and then shows a message with a button, instead of an empty page. `ErrorBoundary` shows a message when a screen fails. `vercel.json` no longer answers a missing file in `/assets/` with the home page.
 * **New month** (`autoAdvanceDebtorsToIST`): each account is brought to the current month by itself, so one that was missed when the connection dropped catches up at the next load.
+* **Money Summary** (button on the Invoices page, `MoneySummaryModal`): billed, received and still due for each kind of work in a period. Payments are stored per invoice, so a part payment on an invoice with several kinds of work is shared by amount (`invoiceTotals().byService`); "Received" is what has been paid so far on the invoices dated in the period, not the payments made in it.
+* **Service lines**: the template list ends with "Others", an empty line to type in. The optional field is called Period (Nov 2026, Q1, H1, FY 2026-27) in the form, the invoice and the PDF; it is still stored as `month` in `line_items`.
 * Tests: `tests/unit/accounts.test.ts`.
 
 ## 7. Known gaps / next steps

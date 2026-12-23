@@ -4,14 +4,16 @@ import { periodToMonthKey } from './period';
 
 export const INVOICE_SERVICES = ['GST', 'Income Tax', 'TDS', 'Audit', 'ROC', 'Accounting', 'Other'] as const;
 export type InvoiceService = (typeof INVOICE_SERVICES)[number];
+export const serviceLabel = (s: InvoiceService): string => (s === 'Other' ? 'Others' : s);
 
 /** Sorts a description of work into the firm's service types. More specific names are tested first. */
 export const serviceOf = (text?: string): InvoiceService => {
   const s = (text || '').toLowerCase();
-  if (/audit|3c[abd]/.test(s)) return 'Audit';
+  // The office shortened its Tax / Statutory Audit template to "Professional fees for Tax".
+  if (/audit|3c[abd]|^professional fees for tax$/.test(s.trim())) return 'Audit';
   if (/\btds\b|\btcs\b|24q|26q|27q|lower deduction/.test(s)) return 'TDS';
-  if (/gst|cmp-?\s?08|\biff\b|qrmp/.test(s)) return 'GST';
-  if (/\bitr\b|itr-?\d|income\s*tax|\btax return\b/.test(s)) return 'Income Tax';
+  if (/gst|cmp-?\s?08|\biff\b|qrmp|\brcm\b/.test(s)) return 'GST';
+  if (/\bitr\b|itr-?\d|income\s*tax|self[\s-]*assessment|\btax return\b/.test(s)) return 'Income Tax';
   if (/\broc\b|\bmca\b|aoc|mgt|dpt|incorporat|\bdir-?\d|\bdin\b|director/.test(s)) return 'ROC';
   if (/account|book\s?keep|\bmis\b/.test(s)) return 'Accounting';
   return 'Other';
@@ -109,13 +111,14 @@ export interface InvoiceTotals {
   collected: number;
   outstanding: number;
   drafts: number;
-  byService: { service: InvoiceService; fees: number; expenses: number; count: number }[];
+  /** `collected` and `due` are this service's share, by amount, of what was paid on each invoice. */
+  byService: { service: InvoiceService; fees: number; expenses: number; collected: number; due: number; count: number }[];
 }
 
 /** Totals for a set of invoices. Drafts are counted but not added: they are not billed yet. */
 export const invoiceTotals = (list: OfficeBillingEntry[]): InvoiceTotals => {
   const t: InvoiceTotals = { count: 0, fees: 0, expenses: 0, billed: 0, collected: 0, outstanding: 0, drafts: 0, byService: [] };
-  const services = new Map<InvoiceService, { fees: number; expenses: number; count: number }>();
+  const services = new Map<InvoiceService, { fees: number; expenses: number; collected: number; count: number }>();
   for (const b of list) {
     if (isDraftInvoice(b)) {
       t.drafts += 1;
@@ -126,14 +129,22 @@ export const invoiceTotals = (list: OfficeBillingEntry[]): InvoiceTotals => {
     t.expenses += Number(b.oopExpenses) || 0;
     t.billed += invoiceTotalOf(b);
     // An advance can be larger than the invoice; only the part that settles it is counted.
-    t.collected += Math.min(invoiceTotalOf(b), invoicePaidOf(b) + (Number(b.advanceReceived) || 0));
+    const total = invoiceTotalOf(b);
+    const collected = Math.min(total, invoicePaidOf(b) + (Number(b.advanceReceived) || 0));
+    t.collected += collected;
     t.outstanding += invoiceBalanceDueOf(b);
     const fees = feesByService(b);
     const expenses = expensesByService(b);
-    for (const svc of new Set([...Object.keys(fees), ...Object.keys(expenses)] as InvoiceService[])) {
-      const cur = services.get(svc) || { fees: 0, expenses: 0, count: 0 };
-      services.set(svc, { fees: cur.fees + (fees[svc] || 0), expenses: cur.expenses + (expenses[svc] || 0), count: cur.count + 1 });
-    }
+    const parts = Array.from(new Set([...Object.keys(fees), ...Object.keys(expenses)] as InvoiceService[]));
+    let left = collected;
+    parts.forEach((svc, i) => {
+      const billed = (fees[svc] || 0) + (expenses[svc] || 0);
+      // The last part takes what is left, so the shares always add up to what was paid.
+      const share = i === parts.length - 1 ? left : total > 0 ? Math.round(((collected * billed) / total) * 100) / 100 : 0;
+      left = Math.round((left - share) * 100) / 100;
+      const cur = services.get(svc) || { fees: 0, expenses: 0, collected: 0, count: 0 };
+      services.set(svc, { fees: cur.fees + (fees[svc] || 0), expenses: cur.expenses + (expenses[svc] || 0), collected: cur.collected + share, count: cur.count + 1 });
+    });
   }
   const r = (n: number) => Math.round(n * 100) / 100;
   return {
@@ -143,7 +154,7 @@ export const invoiceTotals = (list: OfficeBillingEntry[]): InvoiceTotals => {
     billed: r(t.billed),
     collected: r(t.collected),
     outstanding: r(t.outstanding),
-    byService: Array.from(services, ([service, v]) => ({ service, fees: r(v.fees), expenses: r(v.expenses), count: v.count })).sort((a, b) => b.fees - a.fees),
+    byService: Array.from(services, ([service, v]) => ({ service, fees: r(v.fees), expenses: r(v.expenses), collected: r(v.collected), due: r(v.fees + v.expenses - v.collected), count: v.count })).sort((a, b) => b.fees - a.fees),
   };
 };
 
@@ -199,7 +210,7 @@ const monthsNamedOn = (b: OfficeBillingEntry): string[] => {
 export const invoiceCoversWork = (b: OfficeBillingEntry, work: { clientId?: string; name: string; service: string; period: string }): boolean => {
   const sameClient = b.clientId && work.clientId ? b.clientId === work.clientId : normalizeEntityName(b.clientName) === normalizeEntityName(work.name);
   if (!sameClient) return false;
-  const text = [b.natureOfService, b.filingMonth, ...(b.lineItems || []).map((l) => l.description)].join(' ').toLowerCase();
+  const text = [b.natureOfService, b.filingMonth, ...(b.lineItems || []).flatMap((l) => [l.description, l.month])].join(' ').toLowerCase();
   const kind = serviceOf(work.service);
   if (kind === 'Other' ? !text.includes(work.service.toLowerCase().split(/[\s(]/)[0]) : !hasFeeFor(b, kind)) return false;
 

@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Eye, MessageSquare, MoreHorizontal, Plus, Printer, ReceiptText, Trash2, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ExternalLink, Eye, MessageSquare, MoreHorizontal, Plus, Printer, ReceiptText, Trash2, Users, Wallet } from 'lucide-react';
 import { Client, DebtorRecord, OfficeBillingEntry, MonthlyTask, ITRFiling } from '../types/crm';
 import { FIRM_ONEDRIVE_ROOT_URL, FirmProfileSettings } from '../services/firmConfigService';
 import {
@@ -24,6 +24,7 @@ import {
 import { cleanWhatsAppPhone, sendToGroup, sendToIndividual, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
 import { SelectRecipientModal } from './SelectRecipientModal';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
+import { MoneySummaryModal } from './MoneySummaryModal';
 import { currentMonthKey as istMonthKey, findDebtorForBilling, invoiceBalanceDueOf, invoicePaidOf, invoiceTotalOf, isDraftInvoice, monthLabel } from '../utils/debtors';
 import { currentFyRange, localIsoDate } from '../utils/date';
 import { exportBatchInvoicesPdf } from '../utils/invoicePdf';
@@ -41,6 +42,7 @@ import {
   lastMonths,
   monthlySummary,
   previousMonthKey,
+  serviceLabel,
   yearToMonths,
 } from '../utils/invoiceStats';
 
@@ -107,6 +109,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<string[]>([]);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [showSummary, setShowSummary] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [toDelete, setToDelete] = useState<OfficeBillingEntry | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
@@ -121,8 +124,8 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   const months = useMemo(() => Array.from(new Set(billings.map(invoiceMonthOf).filter(Boolean))).sort().reverse(), [billings]);
   const modes = useMemo(() => Array.from(new Set(billings.map((b) => (b.paymentMode || '').trim()).filter(Boolean))).sort(), [billings]);
 
-  const range = useMemo((): MonthRange | null => {
-    switch (when) {
+  const rangeOf = useCallback((key: string): MonthRange | null => {
+    switch (key) {
       case 'all':
         return null;
       case 'this-month':
@@ -136,9 +139,10 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
       case 'last-year':
         return yearToMonths(fyStart - 1);
       default:
-        return { from: when, to: when };
+        return { from: key, to: key };
     }
-  }, [when, thisMonth, lastMonth, fyStart]);
+  }, [thisMonth, lastMonth, fyStart]);
+  const range = useMemo(() => rangeOf(when), [rangeOf, when]);
 
   const inPeriod = useMemo(() => {
     const words = wordsOf(query);
@@ -161,22 +165,6 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
   const serviceFees = service === 'all' ? totals.fees : servicePart?.fees || 0;
   const serviceExpenses = service === 'all' ? totals.expenses : servicePart?.expenses || 0;
 
-  // Pressing the fees or expenses card steps through the services billed in this period, then back to all.
-  const servicesHere = useMemo(() => {
-    const found = new Set(invoiceTotals(billings.filter((b) => inRange(b, range))).byService.map((s) => s.service));
-    return INVOICE_SERVICES.filter((s) => found.has(s));
-  }, [billings, range]);
-  const nextService = (): InvoiceService | 'all' =>
-    service === 'all' ? servicesHere[0] || 'all' : INVOICE_SERVICES.slice(INVOICE_SERVICES.indexOf(service) + 1).find((s) => servicesHere.includes(s)) || 'all';
-  const stepService = servicesHere.length > 0 || service !== 'all' ? () => setService(nextService()) : undefined;
-  const nextLabel = nextService() === 'all' ? 'all services' : nextService();
-  const topServices = (k: 'fees' | 'expenses') =>
-    totals.byService
-      .filter((s) => s[k] > 0)
-      .sort((a, b) => b[k] - a[k])
-      .slice(0, 2)
-      .map((s) => `${s.service} ${formatINR(s[k])}`)
-      .join(' · ');
   const summaryService: InvoiceService = service === 'all' ? 'GST' : service;
   const monthRows = useMemo(() => monthlySummary(inPeriod, summaryService), [inPeriod, summaryService]);
 
@@ -330,6 +318,26 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
     : `${monthLabel(range.from, true)} to ${monthLabel(range.to, true)}`;
   const filtered = service !== 'all' || (tab === 'invoices' && pay !== 'all') || mode !== 'all' || query.trim() !== '';
 
+  const periodOptions = (
+    <>
+      <option value="this-month">This month ({monthLabel(thisMonth, true)})</option>
+      <option value="last-month">Last month ({monthLabel(lastMonth, true)})</option>
+      <option value="last-3">Last 3 months</option>
+      <option value="this-year">This financial year</option>
+      <option value="last-year">Last financial year</option>
+      <option value="all">All months</option>
+      {months.length > 0 && (
+        <optgroup label="One month">
+          {months.map((m) => (
+            <option key={m} value={m}>
+              {monthLabel(m)}
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </>
+  );
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -337,11 +345,16 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
         title="Invoices"
         description="Fees billed, expenses paid for clients and money received"
         actions={
-          canEdit && (
-            <Button variant="primary" icon={Plus} onClick={() => onOpenInvoiceModal(null)}>
-              New Invoice
+          <>
+            <Button icon={Wallet} onClick={() => setShowSummary(true)}>
+              Money Summary
             </Button>
-          )
+            {canEdit && (
+              <Button variant="primary" icon={Plus} onClick={() => onOpenInvoiceModal(null)}>
+                New Invoice
+              </Button>
+            )}
+          </>
         }
       />
 
@@ -355,14 +368,12 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
           <Metric
             label={service === 'all' ? 'Professional fees' : `${service} fees`}
             value={formatINR(serviceFees)}
-            hint={service === 'all' ? topServices('fees') || 'No fees' : `Press for ${nextLabel}`}
-            onClick={stepService}
+            hint={service === 'all' ? 'Before expenses' : `of ${formatINR(totals.fees)} on these invoices`}
           />
           <Metric
             label={service === 'all' ? 'Out-of-pocket expenses' : `${service} expenses`}
             value={formatINR(serviceExpenses)}
-            hint={service === 'all' ? topServices('expenses') || 'Paid for clients, billed back' : `Press for ${nextLabel}`}
-            onClick={stepService}
+            hint="Paid for clients, billed back"
           />
           <Metric
             label="Collected"
@@ -392,27 +403,13 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
               {tab !== 'unbilled' && (
                 <>
                   <Select aria-label="Period" value={when} onChange={(e) => setWhen(e.target.value)} className="w-auto">
-                    <option value="this-month">This month ({monthLabel(thisMonth, true)})</option>
-                    <option value="last-month">Last month ({monthLabel(lastMonth, true)})</option>
-                    <option value="last-3">Last 3 months</option>
-                    <option value="this-year">This financial year</option>
-                    <option value="last-year">Last financial year</option>
-                    <option value="all">All months</option>
-                    {months.length > 0 && (
-                      <optgroup label="One month">
-                        {months.map((m) => (
-                          <option key={m} value={m}>
-                            {monthLabel(m)}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
+                    {periodOptions}
                   </Select>
                   <Select aria-label="Service" value={service} onChange={(e) => setService(e.target.value as InvoiceService | 'all')} className="w-auto">
                     <option value="all">All services</option>
                     {INVOICE_SERVICES.map((s) => (
                       <option key={s} value={s}>
-                        {s}
+                        {serviceLabel(s)}
                       </option>
                     ))}
                   </Select>
@@ -751,6 +748,10 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
           setSelected([]);
         }}
       />
+
+      {showSummary && (
+        <MoneySummaryModal onClose={() => setShowSummary(false)} billings={billings} initialPeriod={when} periodOptions={periodOptions} rangeOf={rangeOf} />
+      )}
 
       <ReceivePaymentModal
         isOpen={!!paymentTarget}

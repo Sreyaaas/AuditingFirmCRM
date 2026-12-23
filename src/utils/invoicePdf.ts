@@ -136,7 +136,7 @@ export async function exportBatchInvoicesPdf(
               <tr>
                 <th style="text-align:left;width:32px;padding-bottom:8px;border-bottom:2px solid #0F172A;font-size:10px;text-transform:uppercase;color:#374151;">#</th>
                 <th style="text-align:left;padding-bottom:8px;border-bottom:2px solid #0F172A;font-size:10px;text-transform:uppercase;color:#374151;">Description</th>
-                ${showMonth ? '<th style="text-align:left;width:90px;padding-bottom:8px;border-bottom:2px solid #0F172A;font-size:10px;text-transform:uppercase;color:#374151;">Month</th>' : ''}
+                ${showMonth ? '<th style="text-align:left;width:90px;padding-bottom:8px;border-bottom:2px solid #0F172A;font-size:10px;text-transform:uppercase;color:#374151;">Period</th>' : ''}
                 ${showSac ? '<th style="text-align:left;width:72px;padding-bottom:8px;border-bottom:2px solid #0F172A;font-size:10px;text-transform:uppercase;color:#374151;">SAC</th>' : ''}
                 <th style="text-align:right;width:120px;padding-bottom:8px;border-bottom:2px solid #0F172A;font-size:10px;text-transform:uppercase;color:#374151;">Amount (₹)</th>
               </tr>

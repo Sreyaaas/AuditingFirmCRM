@@ -571,7 +571,7 @@ export const Modal: React.FC<ModalProps> = ({
   return (
     <div
       className={cn(
-        'fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/40 backdrop-blur-[2px] animate-fade-in',
+        'fixed inset-0 !m-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/40 backdrop-blur-[2px] animate-fade-in',
         backdropClassName
       )}
       onMouseDown={(e) => {
@@ -771,7 +771,7 @@ export const Menu: React.FC<{
         positionStyle &&
         createPortal(
           <>
-            <div className="fixed inset-0 z-[60]" onClick={onClose} />
+            <div className="fixed inset-0 !m-0 z-[60]" onClick={onClose} />
             <div
               style={positionStyle}
               className={cn(

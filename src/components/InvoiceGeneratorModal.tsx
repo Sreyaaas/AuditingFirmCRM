@@ -167,6 +167,9 @@ const DEFAULT_OFFICE_FIRM = {
 
 export const INVOICE_FONT_STACK = '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
+/** The choice for work without a template: an empty line to type in. */
+const OTHERS = 'others';
+
 export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   isOpen,
   onClose,
@@ -552,7 +555,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       setCity(matchedClient.city || '');
 
       // DO NOT overwrite services if user has already entered custom line items
-      const untouched = services.length === 1 && (services[0] === suggestedRef.current || (!services[0].description.trim() && !services[0].amount));
+      const untouched = services.length === 1 && services[0] === suggestedRef.current;
       if (untouched && !prefillBilling) suggestLine(matchedClient);
 
       const matchedDeb = findDebtorForClient(debtors, matchedClient, clients);
@@ -588,7 +591,18 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
     );
   };
 
+  /** The template a line was made from, also when something was added after its wording ("… FY 2025-26"). */
+  const templateIdOf = (description: string): string =>
+    [...serviceTemplates]
+      .sort((a, b) => b.description.length - a.description.length)
+      .find((t) => t.description.trim() && description.startsWith(t.description.trim()))?.id || OTHERS;
+
   const handleApplyServiceTemplate = (id: string, templateId: string) => {
+    if (templateId === OTHERS) {
+      setServices((prev) => prev.map((s) => (s.id === id ? { ...s, description: '', sacCode: '998231', amount: 0 } : s)));
+      document.getElementById(`service-${id}`)?.focus();
+      return;
+    }
     const tpl = serviceTemplates.find((t) => t.id === templateId);
     if (!tpl) return;
     setServices((prev) =>
@@ -1389,18 +1403,19 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                     </span>
                     <select
                       aria-label="Service template"
-                      value={serviceTemplates.find((t) => t.description === item.description)?.id || ''}
+                      value={templateIdOf(item.description)}
                       onChange={(e) => handleApplyServiceTemplate(item.id, e.target.value)}
                       className="h-7 rounded-[6px] border border-line-strong bg-surface px-1.5 text-xs text-fg focus:outline-none focus:ring-2 focus:ring-accent/30 max-w-[145px] shrink-0"
                     >
-                      <option value="">Template…</option>
                       {serviceTemplates.map((t) => (
                         <option key={t.id} value={t.id}>
                           {t.label}
                         </option>
                       ))}
+                      <option value={OTHERS}>Others</option>
                     </select>
                     <Input
+                      id={`service-${item.id}`}
                       placeholder="Description of service"
                       value={item.description}
                       onChange={(e) => handleUpdateService(item.id, 'description', e.target.value)}
@@ -1409,11 +1424,11 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                   </div>
                   <div className="flex items-center gap-1.5 pl-5">
                     <Input
-                      placeholder="Month (opt.)"
+                      placeholder="Period (opt.)"
                       value={item.month || ''}
                       onChange={(e) => handleUpdateService(item.id, 'month', e.target.value)}
                       className="h-7 text-xs w-28"
-                      title="Optional month/period (e.g. Nov 2026)"
+                      title="Optional period, for example Nov 2026, Q1, H1 or FY 2026-27"
                     />
                     <Input
                       placeholder="SAC (opt.)"
@@ -1839,7 +1854,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
                     <tr>
                       <th style={{ ...label, textAlign: 'left', width: 32, paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>#</th>
                       <th style={{ ...label, textAlign: 'left', paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>Description</th>
-                      {showMonth && <th style={{ ...label, textAlign: 'left', width: 92, paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>Month</th>}
+                      {showMonth && <th style={{ ...label, textAlign: 'left', width: 92, paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>Period</th>}
                       {showSac && <th style={{ ...label, textAlign: 'left', width: 76, paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>SAC</th>}
                       <th style={{ ...label, textAlign: 'right', width: 130, paddingBottom: 10, borderBottom: `2px solid ${INK}` }}>Amount (₹)</th>
                     </tr>
