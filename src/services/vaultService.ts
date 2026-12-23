@@ -232,6 +232,7 @@ export const saveDscRecord = async (record: DscRecord): Promise<{ record?: DscRe
 export const deleteDscRecord = async (id: string): Promise<{ error?: string }> => {
   if (!isSupabaseConfigured()) {
     localStorage.setItem(DSC_LOCAL_KEY, JSON.stringify(readDscLocal().filter((d) => d.id !== id)));
+    local.credentials = local.credentials.filter((c) => !(c.category === 'dsc' && c.label === id));
     return {};
   }
   const { error, count } = await supabase.from('dsc_records').delete({ count: 'exact' }).eq('id', id);

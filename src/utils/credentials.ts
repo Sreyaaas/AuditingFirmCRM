@@ -10,7 +10,11 @@ export const CREDENTIAL_TABS: { id: CredentialCategory; label: string; usernameL
   { id: 'other', label: 'Others', usernameLabel: 'Username' },
 ];
 
-export const credentialLabel = (c: CredentialCategory): string => CREDENTIAL_TABS.find((t) => t.id === c)?.label || 'Others';
+export const credentialLabel = (c: CredentialCategory): string => (c === 'dsc' ? 'DSC' : CREDENTIAL_TABS.find((t) => t.id === c)?.label || 'Others');
+
+/** The saved password of a DSC. Its login carries the id of the DSC as label. */
+export const dscPassword = (list: PortalCredential[], dscId: string): PortalCredential | undefined =>
+  dscId ? list.find((c) => c.category === 'dsc' && c.label === dscId) : undefined;
 
 /** Which portal the username and password on each Master Data list belong to. */
 export const MASTER_TO_CREDENTIAL: Record<MasterDataCategory, CredentialCategory> = {

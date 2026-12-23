@@ -265,7 +265,7 @@ export interface StaffTicket {
   resolutionNotes?: string;
 }
 
-export type CredentialCategory = 'income-tax' | 'gst' | 'mca' | 'traces' | 'epf-esi' | 'other';
+export type CredentialCategory = 'income-tax' | 'gst' | 'mca' | 'traces' | 'epf-esi' | 'other' | 'dsc';
 
 /** A saved portal login. The password itself is never part of this record. */
 export interface PortalCredential {

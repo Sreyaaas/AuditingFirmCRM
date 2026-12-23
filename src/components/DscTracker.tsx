@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowDownToLine, ArrowUpRight, MoreHorizontal, Pencil, Plus, Trash2, Usb } from 'lucide-react';
-import type { Client, DscLocation, DscRecord, DscTagColour, StaffMember } from '../types/crm';
-import { deleteDscRecord, saveDscRecord } from '../services/vaultService';
-import { DSC_SOON_DAYS, dscState } from '../utils/credentials';
+import { ArrowDownToLine, ArrowUpRight, Eye, EyeOff, MoreHorizontal, Pencil, Plus, Trash2, Usb } from 'lucide-react';
+import type { Client, DscLocation, DscRecord, DscTagColour, PortalCredential, StaffMember } from '../types/crm';
+import { deleteDscRecord, saveCredential, saveDscRecord } from '../services/vaultService';
+import { DSC_SOON_DAYS, dscPassword, dscState } from '../utils/credentials';
 import { localIsoDate } from '../utils/date';
 import { findClientByName } from '../utils/workImport';
 import {
@@ -25,10 +25,13 @@ import {
   cn,
   formatDate,
 } from './ui';
+import { PasswordCell } from './PasswordCell';
 import { NotSetUp } from './PasswordManager';
 
 interface DscTrackerProps {
   records: DscRecord[];
+  /** Saved passwords; the DSC ones are looked up by the id of the DSC. */
+  credentials: PortalCredential[];
   clients: Client[];
   staffList: StaffMember[];
   ready: boolean;
@@ -56,6 +59,11 @@ export const DscTag: React.FC<{ colour: DscTagColour; label?: string }> = ({ col
     <span className="text-xs text-fg-faint">{label || 'No tag'}</span>
   );
 
+/** Who the DSC belongs to: the client, or the holder when no client is entered. */
+const dscName = (r: DscRecord) => r.clientName || r.holderName;
+
+type SaveResult = { error?: string; saved?: DscRecord };
+
 const blank = (): DscRecord => ({
   id: '',
   clientName: '',
@@ -76,7 +84,7 @@ const blank = (): DscRecord => ({
   notes: '',
 });
 
-export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffList, ready, isAdmin, onChanged, onToast, onLog }) => {
+export const DscTracker: React.FC<DscTrackerProps> = ({ records, credentials, clients, staffList, ready, isAdmin, onChanged, onToast, onLog }) => {
   const [view, setView] = useState<View>('all');
   const [colour, setColour] = useState('all');
   const [query, setQuery] = useState('');
@@ -94,7 +102,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
       .filter(
         (r) =>
           (colour === 'all' || r.tagColour === colour) &&
-          (!q || [r.clientName, r.holderName, r.holderPhone, r.holderPan, r.tokenType, r.tokenSerial, r.tagColour, r.tagLabel, r.heldBy, r.issuedBy].some((v) => (v || '').toLowerCase().includes(q)))
+          (!q || [r.clientName, r.holderName, r.holderPan, r.tokenType, r.tokenSerial, r.tagColour, r.tagLabel, r.heldBy, r.issuedBy].some((v) => (v || '').toLowerCase().includes(q)))
       )
       .sort((a, b) => (a.validTill || '9999').localeCompare(b.validTill || '9999') || a.clientName.localeCompare(b.clientName));
   }, [records, colour, query]);
@@ -107,17 +115,35 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
   const currentPage = Math.min(page, totalPages);
   const usedColours = COLOURS.filter((c) => records.some((r) => r.tagColour === c));
 
-  const save = async (record: DscRecord, message: string): Promise<string | undefined> => {
+  /** Saves the DSC and then its password, if one was typed. `saved` is returned even when only the password failed. */
+  const save = async (record: DscRecord, message: string, password = ''): Promise<SaveResult> => {
     const res = await saveDscRecord(record);
-    if (res.error) return res.error;
+    if (res.error || !res.record) return { error: res.error || 'Nothing was saved.' };
+    if (password) {
+      const pw = await saveCredential({
+        id: dscPassword(credentials, res.record.id)?.id,
+        category: 'dsc',
+        clientId: record.clientId,
+        clientName: record.clientName || record.holderName,
+        label: res.record.id,
+        username: '',
+        registeredMobile: '',
+        registeredEmail: '',
+        password,
+      });
+      if (pw.error) {
+        await onChanged();
+        return { error: `The DSC is saved, but its password is not: ${pw.error}`, saved: res.record };
+      }
+    }
     onLog?.('DSC updated', `${message}: ${record.holderName || record.clientName}`, record.clientName);
     await onChanged();
     onToast(message);
-    return undefined;
+    return {};
   };
 
   const takeBack = async (r: DscRecord) => {
-    const error = await save({ ...r, location: 'In office', heldBy: '', movedOn: localIsoDate() }, 'DSC back in office');
+    const { error } = await save({ ...r, location: 'In office', heldBy: '', movedOn: localIsoDate() }, 'DSC back in office');
     if (error) onToast(`DSC was not updated: ${error}`, true);
   };
 
@@ -170,6 +196,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
               <th className="min-w-[180px]">Client</th>
               <th>Holder</th>
               <th>PAN</th>
+              <th>Password</th>
               <th>USB</th>
               <th>Valid till</th>
               <th>Where it is</th>
@@ -179,7 +206,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={8} className="!h-auto">
+                <td colSpan={9} className="!h-auto">
                   <EmptyState
                     icon={Usb}
                     title={records.length === 0 ? 'No DSCs added yet' : 'No DSCs match'}
@@ -196,12 +223,14 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
                     <td>
                       <DscTag colour={r.tagColour} label={r.tagLabel} />
                     </td>
-                    <td className="font-medium text-fg">{r.clientName}</td>
+                    <td className="font-medium text-fg">{r.clientName || <span className="font-normal text-fg-faint">—</span>}</td>
                     <td className="whitespace-nowrap">
                       <span className="text-fg">{r.holderName || <span className="text-fg-faint">—</span>}</span>
-                      {r.holderPhone && <span className="ident ml-2 text-xs text-fg-subtle">{r.holderPhone}</span>}
                     </td>
                     <td className="ident whitespace-nowrap">{r.holderPan || <span className="text-fg-faint">—</span>}</td>
+                    <td className="whitespace-nowrap">
+                      <PasswordCell credential={dscPassword(credentials, r.id)} name={dscName(r)} />
+                    </td>
                     <td className="whitespace-nowrap">
                       <span className="text-fg-muted">{r.tokenType || '—'}</span>
                       {r.tokenSerial && <span className="ident ml-2 text-xs text-fg-subtle">{r.tokenSerial}</span>}
@@ -232,7 +261,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
                           </Button>
                         )}
                         <span className="relative inline-flex">
-                          <IconButton icon={MoreHorizontal} size="sm" label={`More for ${r.clientName}`} onClick={() => setMenuFor(menuFor === r.id ? null : r.id)} />
+                          <IconButton icon={MoreHorizontal} size="sm" label={`More for ${dscName(r)}`} onClick={() => setMenuFor(menuFor === r.id ? null : r.id)} />
                           <Menu
                             open={menuFor === r.id}
                             onClose={() => setMenuFor(null)}
@@ -258,13 +287,14 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
       {editing && (
         <DscModal
           record={editing}
+          hasPassword={Boolean(dscPassword(credentials, editing.id)?.hasPassword)}
           clients={clients}
           staffList={staffList}
           onClose={() => setEditing(null)}
-          onSave={async (r) => {
-            const error = await save(r, r.id ? 'DSC updated' : 'DSC added');
-            if (!error) setEditing(null);
-            return error;
+          onSave={async (r, password) => {
+            const res = await save(r, r.id ? 'DSC updated' : 'DSC added', password);
+            if (!res.error) setEditing(null);
+            return res;
           }}
         />
       )}
@@ -275,7 +305,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
           staffList={staffList}
           onClose={() => setGiving(null)}
           onSave={async (r) => {
-            const error = await save(r, `DSC given to ${r.heldBy}`);
+            const { error } = await save(r, `DSC given to ${r.heldBy}`);
             if (!error) setGiving(null);
             return error;
           }}
@@ -286,7 +316,7 @@ export const DscTracker: React.FC<DscTrackerProps> = ({ records, clients, staffL
         isOpen={!!confirmDelete}
         onClose={() => setConfirmDelete(null)}
         title="Delete this DSC?"
-        description={`${confirmDelete?.clientName}${confirmDelete?.holderName ? ` · ${confirmDelete.holderName}` : ''}. This cannot be undone.`}
+        description={`${[confirmDelete?.clientName, confirmDelete?.holderName].filter(Boolean).join(' · ')}. Its password is deleted too. This cannot be undone.`}
         confirmLabel="Delete DSC"
         danger
         onConfirm={async () => {
@@ -387,12 +417,15 @@ const GiveOutModal: React.FC<{
 
 const DscModal: React.FC<{
   record: DscRecord;
+  hasPassword: boolean;
   clients: Client[];
   staffList: StaffMember[];
   onClose: () => void;
-  onSave: (r: DscRecord) => Promise<string | undefined>;
-}> = ({ record, clients, staffList, onClose, onSave }) => {
+  onSave: (r: DscRecord, password: string) => Promise<SaveResult>;
+}> = ({ record, hasPassword, clients, staffList, onClose, onSave }) => {
   const [r, setR] = useState(record);
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const set = <K extends keyof DscRecord>(key: K, value: DscRecord[K]) => setR((prev) => ({ ...prev, [key]: value }));
@@ -401,20 +434,23 @@ const DscModal: React.FC<{
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!r.clientName.trim()) return;
+    if (saving) return;
+    if (!r.clientName.trim() && !r.holderName.trim()) return setError('Enter a client or a holder name, so the DSC can be found again.');
     if (r.validFrom && r.validTill && r.validTill < r.validFrom) return setError('The expiry date is before the start date.');
     setSaving(true);
     setError('');
     const client = findClientByName(clients, r.clientName);
     const moved = r.location !== record.location || r.heldBy !== record.heldBy;
-    const err = await onSave({
+    const res = await onSave({
       ...r,
       clientName: r.clientName.trim(),
       clientId: client?.id || (r.clientName.trim() === record.clientName ? record.clientId : undefined),
       movedOn: r.location === 'In office' && !record.id ? '' : moved ? localIsoDate() : r.movedOn,
-    });
+    }, password);
     setSaving(false);
-    if (err) setError(err);
+    // Saved without its password: trying again must update that entry, not add a second one.
+    if (res.saved) setR(res.saved);
+    if (res.error) setError(res.error);
   };
 
   return (
@@ -459,9 +495,8 @@ const DscModal: React.FC<{
           <Field label="Written on the tag" hint="Number or name, if any.">
             <Input value={r.tagLabel} maxLength={20} onChange={(e) => set('tagLabel', e.target.value)} />
           </Field>
-          <Field label="Client" required>
+          <Field label="Client" hint="Optional. Any name can be entered.">
             <Input
-              required
               list="dsc-client-names"
               value={r.clientName}
               placeholder="Type or choose a client"
@@ -472,7 +507,6 @@ const DscModal: React.FC<{
                   ...prev,
                   clientName: value,
                   holderName: prev.holderName || client?.contactPerson || '',
-                  holderPhone: prev.holderPhone || client?.phone || '',
                 }));
               }}
             />
@@ -485,8 +519,25 @@ const DscModal: React.FC<{
           <Field label="Holder name" hint="The person whose signature it is.">
             <Input value={r.holderName} onChange={(e) => set('holderName', e.target.value)} />
           </Field>
-          <Field label="Holder phone">
-            <Input value={r.holderPhone} onChange={(e) => set('holderPhone', e.target.value)} className="num" inputMode="tel" />
+          <Field label="Password" hint={hasPassword ? 'Leave blank to keep the saved password.' : 'Encrypted when saved.'}>
+            <div className="relative">
+              <Input
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="font-mono pr-9"
+                autoComplete="new-password"
+                spellCheck={false}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-fg-subtle hover:text-fg"
+                aria-label={showPassword ? 'Hide typed password' : 'Show typed password'}
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" strokeWidth={1.75} /> : <Eye className="w-4 h-4" strokeWidth={1.75} />}
+              </button>
+            </div>
           </Field>
           <Field label="Holder PAN">
             <Input
@@ -548,7 +599,7 @@ const DscModal: React.FC<{
           </Field>
           {r.location !== 'In office' && <HeldByField location={r.location} value={r.heldBy} staffList={staffList} onChange={(v) => set('heldBy', v)} />}
         </div>
-        <Field label="Notes" hint="Do not write the USB PIN here. Keep it in the Password Manager under Others.">
+        <Field label="Notes" hint="Do not write the password here. Use the Password field above.">
           <Textarea rows={2} value={r.notes} onChange={(e) => set('notes', e.target.value)} />
         </Field>
         {error && (

@@ -305,6 +305,14 @@ Dropdown lists remain in `practice_configs`.
 * **Look**: wider sidebar so names are not cut off, Team and Audit Trail fit the screen, no empty block among the figures on phones.
 * Tests: `tests/unit/money.test.ts` covers the money rules, including random sequences of office work.
 
+## 6l. DSC password, client optional (after the 24 Dec 2026 release)
+
+**Database: run migration 021 before deploying this version** (steps: `docs/database-update-021.md`).
+
+* The DSC form has a password instead of the holder's phone. It is stored in `portal_credentials` with `category = 'dsc'` and `label` = the id of the DSC, so it is encrypted, opened one at a time and every view is recorded. It is shown in the DSC Tracker only, not in the Password Manager. Deleting a DSC deletes its password (database trigger).
+* `holder_phone` stays in the database but is no longer shown or asked.
+* The client is optional and can be any name; nothing is added to Clients. A client or a holder name is needed, so the entry can be found again.
+
 ## 7. Known gaps / next steps
 * Bulk delete, and undo for deletes (use Archive when in doubt).
 * `src/utils/whatsapp.ts`: only `sendToGroup` is used; the other helpers are unused.

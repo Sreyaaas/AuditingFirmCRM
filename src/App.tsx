@@ -1121,6 +1121,9 @@ export function App() {
     }
   };
 
+  // DSC passwords are shown in the DSC Tracker only.
+  const portalLogins = useMemo(() => credentials.filter((c) => c.category !== 'dsc'), [credentials]);
+
   const refreshCredentials = async () => {
     const res = await fetchCredentials();
     if (res.error) return showToast(`Passwords could not be loaded: ${res.error}`, true);
@@ -2288,7 +2291,7 @@ export function App() {
                   if (failed.length > 0) showToast(`${added.length} added. ${failed.length} not saved: ${failed[0]}`, true);
                   else showToast(`${added.length} ${added.length === 1 ? 'client' : 'clients'} added to Clients`);
                 } : undefined}
-                credentials={credentials}
+                credentials={portalLogins}
                 onSaveRecord={async (rec) => {
                   const before = masterData.find((x) => x.id === rec.id);
                   setMasterData((prev) => (before ? prev.map((x) => (x.id === rec.id ? { ...rec, password: '' } : x)) : [...prev, { ...rec, password: '' }]));
@@ -2397,7 +2400,7 @@ export function App() {
 
             {activeTab === 'passwords' && (
               <PasswordManager
-                credentials={credentials}
+                credentials={portalLogins}
                 clients={activeClients}
                 masterData={masterData}
                 ready={vaultReady}
@@ -2410,6 +2413,7 @@ export function App() {
             {activeTab === 'dsc' && (
               <DscTracker
                 records={dscRecords}
+                credentials={credentials}
                 clients={activeClients}
                 staffList={staffList}
                 ready={vaultReady}
@@ -2418,6 +2422,7 @@ export function App() {
                   const res = await fetchDscRecords();
                   if (res.error) return showToast(`DSC list could not be loaded: ${res.error}`, true);
                   setDscRecords(res.items);
+                  await refreshCredentials();
                 }}
                 onToast={showToast}
                 onLog={(action, details, clientName) => addActivityLog(action, details, clientName, 'Client')}
@@ -2562,7 +2567,7 @@ export function App() {
         client={selectedClient ? clientsForDisplay.find((c) => c.id === selectedClient.id) || selectedClient : null}
         task={selectedClient ? byPriorityFirst(monthlyTasks.filter((t) => t.clientId === selectedClient.id)) : null}
         itrFiling={selectedClient ? byPriorityFirst(combinedAnnualFilings.filter((i) => i.clientId === selectedClient.id || i.clientName === selectedClient.name)) : null}
-        credentials={credentials}
+        credentials={portalLogins}
         debtor={selectedClient && canViewFees ? findDebtorForClient(debtors, selectedClient) || null : null}
         staff={selectedClient ? staffList.find((s) => s.id === selectedClient.assignedStaffId) : null}
         tickets={tickets}

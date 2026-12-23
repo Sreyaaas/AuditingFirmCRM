@@ -129,8 +129,9 @@ async function everyday(role) {
   await check('DSC: add, give out, take back', async () => {
     await go('DSC Tracker');
     await click(button('Add DSC'));
-    await type(field('Client'), 'Havos');
     await type(field('Holder name'), 'Test Holder');
+    must(!(await has(field('Holder phone'))), 'Holder phone is still asked');
+    await type(x(`${DIALOG}//button[contains(@aria-label, 'typed password')]/ancestor::*[.//input][1]//input`), 'Dsc@12345');
     await type(field('Holder PAN'), 'abcde1234f');
     await pick(field('USB type', 'select'), 'HyperSecu');
     await setDate(field('Valid till'), '2031-03-31');
@@ -139,6 +140,10 @@ async function everyday(role) {
     must((await text('main tbody')).includes('Test Holder'), 'the DSC is not listed');
     const row = await text('main tbody');
     must(row.includes('ABCDE1234F') && row.includes('HyperSecu') && /days left/.test(row), 'PAN, USB type or days left is missing');
+    must(!row.includes('Dsc@12345'), 'the DSC password shows without asking');
+    await click(By.css('main tbody button[aria-label^="Show password"]'));
+    await wait(300);
+    must((await text('main tbody')).includes('Dsc@12345'), 'the DSC password did not show');
     await click(x("//main//tbody//button[contains(., 'Give Out')]"));
     if (await has(field('Given to'))) await type(field('Given to'), 'Client accountant');
     await click(x(`${DIALOG}//button[@type='submit']`));
