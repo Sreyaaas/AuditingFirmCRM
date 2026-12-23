@@ -36,6 +36,7 @@ import {
   invoiceCoversWork,
   invoiceHasService,
   invoiceMonthOf,
+  invoicePart,
   invoiceTotals,
   lastMonths,
   monthlySummary,
@@ -156,7 +157,26 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
 
   // The cards add up exactly the invoices the filters leave, so they always match the list.
   const totals = useMemo(() => invoiceTotals(tab === 'months' ? inPeriod : rows), [tab, inPeriod, rows]);
-  const serviceFees = service === 'all' ? totals.fees : totals.byService.find((s) => s.service === service)?.fees || 0;
+  const servicePart = totals.byService.find((s) => s.service === service);
+  const serviceFees = service === 'all' ? totals.fees : servicePart?.fees || 0;
+  const serviceExpenses = service === 'all' ? totals.expenses : servicePart?.expenses || 0;
+
+  // Pressing the fees or expenses card steps through the services billed in this period, then back to all.
+  const servicesHere = useMemo(() => {
+    const found = new Set(invoiceTotals(billings.filter((b) => inRange(b, range))).byService.map((s) => s.service));
+    return INVOICE_SERVICES.filter((s) => found.has(s));
+  }, [billings, range]);
+  const nextService = (): InvoiceService | 'all' =>
+    service === 'all' ? servicesHere[0] || 'all' : INVOICE_SERVICES.slice(INVOICE_SERVICES.indexOf(service) + 1).find((s) => servicesHere.includes(s)) || 'all';
+  const stepService = servicesHere.length > 0 || service !== 'all' ? () => setService(nextService()) : undefined;
+  const nextLabel = nextService() === 'all' ? 'all services' : nextService();
+  const topServices = (k: 'fees' | 'expenses') =>
+    totals.byService
+      .filter((s) => s[k] > 0)
+      .sort((a, b) => b[k] - a[k])
+      .slice(0, 2)
+      .map((s) => `${s.service} ${formatINR(s[k])}`)
+      .join(' · ');
   const summaryService: InvoiceService = service === 'all' ? 'GST' : service;
   const monthRows = useMemo(() => monthlySummary(inPeriod, summaryService), [inPeriod, summaryService]);
 
@@ -328,26 +348,28 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
       {tab !== 'unbilled' && (
         <MetricGrid className="grid-cols-2 lg:grid-cols-5 max-lg:[&>:last-child:nth-child(odd)]:col-span-2">
           <Metric
-            label="Total billed"
-            value={formatINR(totals.billed)}
+            label={service === 'all' ? 'Total billed' : `${service} billed`}
+            value={formatINR(service === 'all' ? totals.billed : serviceFees + serviceExpenses)}
             hint={`${totals.count} ${totals.count === 1 ? 'invoice' : 'invoices'}${totals.drafts ? ` · ${totals.drafts} draft` : ''}`}
           />
           <Metric
             label={service === 'all' ? 'Professional fees' : `${service} fees`}
             value={formatINR(serviceFees)}
-            hint={
-              service === 'all'
-                ? totals.byService.slice(0, 2).map((s) => `${s.service} ${formatINR(s.fees)}`).join(' · ') || 'No fees'
-                : `of ${formatINR(totals.fees)} on these invoices`
-            }
+            hint={service === 'all' ? topServices('fees') || 'No fees' : `Press for ${nextLabel}`}
+            onClick={stepService}
           />
-          <Metric label="Out-of-pocket expenses" value={formatINR(totals.expenses)} hint="Paid for clients, billed back" />
+          <Metric
+            label={service === 'all' ? 'Out-of-pocket expenses' : `${service} expenses`}
+            value={formatINR(serviceExpenses)}
+            hint={service === 'all' ? topServices('expenses') || 'Paid for clients, billed back' : `Press for ${nextLabel}`}
+            onClick={stepService}
+          />
           <Metric
             label="Collected"
             value={formatINR(totals.collected)}
             hint={totals.billed > 0 ? `${Math.round((totals.collected / totals.billed) * 100)}% of billed` : 'Nothing billed'}
           />
-          <Metric label="Still to collect" value={formatINR(totals.outstanding)} hint="On these invoices" />
+          <Metric label="Still to collect" value={formatINR(totals.outstanding)} hint={service === 'all' ? 'On these invoices' : 'On these invoices, all work'} />
         </MetricGrid>
       )}
 
@@ -526,6 +548,7 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                   const draft = isDraftInvoice(b);
                   const due = draft ? 0 : invoiceBalanceDueOf(b);
                   const carried = Math.max(0, Number(b.previousOutstanding) || 0);
+                  const part = invoicePart(b, service);
                   const open = () =>
                     onOpenInvoiceModal(
                       client || findDebtorForBilling(debtors, clients, { debtorId: b.debtorId, clientId: b.clientId, clientName: b.clientName }) || ({ tradeName: b.clientName } as any),
@@ -549,12 +572,17 @@ export const InvoicesManager: React.FC<InvoicesManagerProps> = ({
                       </td>
                       <td className="num text-fg-muted whitespace-nowrap">{b.date ? formatDate(b.date) : '—'}</td>
                       <td className="font-medium text-fg">{b.clientName}</td>
-                      <td className="text-fg-muted max-w-[220px] truncate" title={b.natureOfService}>
-                        {b.natureOfService || 'Professional fees'}
+                      <td className="text-fg-muted max-w-[220px] truncate" title={part.work}>
+                        {part.work}
                       </td>
-                      <td className="num text-right text-fg whitespace-nowrap">{formatINR(b.professionalIncome)}</td>
-                      <td className="num text-right text-fg-muted whitespace-nowrap">{b.oopExpenses ? formatINR(b.oopExpenses) : '—'}</td>
-                      <td className="num text-right font-medium text-fg whitespace-nowrap">{formatINR(invoiceTotalOf(b))}</td>
+                      <td className="num text-right text-fg whitespace-nowrap">{formatINR(part.fees)}</td>
+                      <td className="num text-right text-fg-muted whitespace-nowrap">{part.expenses ? formatINR(part.expenses) : '—'}</td>
+                      <td
+                        className="num text-right font-medium text-fg whitespace-nowrap"
+                        title={part.fees + part.expenses !== invoiceTotalOf(b) ? `The whole invoice is ${formatINR(invoiceTotalOf(b))}` : undefined}
+                      >
+                        {formatINR(part.fees + part.expenses)}
+                      </td>
                       <td
                         className="num text-right text-fg whitespace-nowrap"
                         title={carried > 0 ? `The invoice also shows ${formatINR(carried)} outstanding from earlier` : undefined}

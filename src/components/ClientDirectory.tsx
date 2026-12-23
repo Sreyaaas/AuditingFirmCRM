@@ -178,7 +178,7 @@ export const ClientDirectory: React.FC<ClientDirectoryProps> = ({
               </tr>
             )}
             {paginatedClients.map((client) => {
-              const matchedDebtor = canViewFees ? findDebtorForClient(debtors, client) : undefined;
+              const matchedDebtor = canViewFees ? findDebtorForClient(debtors, client, clients) : undefined;
               const outstanding = matchedDebtor?.currentBalance ?? 0;
               return (
                 <tr key={client.id}>

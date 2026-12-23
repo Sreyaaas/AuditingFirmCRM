@@ -32,10 +32,40 @@
           }
         } catch (e) {}
       })();
+
+      // The app is one script. If the connection drops while it downloads, the page would stay empty:
+      // try again twice, then say so with a button.
+      (function() {
+        var KEY = 'crm-load-tries';
+        var offered = false;
+        function offerRetry() {
+          var root = document.getElementById('root');
+          if (offered || window.__crmStarted || !root) return;
+          offered = true;
+          root.innerHTML = '<div role="alert" style="font: 14px/1.5 system-ui, sans-serif; text-align: center; margin: 36vh 16px 0">' +
+            '<p style="font-weight: 600; font-size: 16px; margin: 0 0 4px">The CRM could not be loaded</p>' +
+            '<p style="margin: 0 0 16px">Check the internet connection, then try again.</p>' +
+            '<button type="button" style="font: inherit; font-weight: 500; padding: 6px 14px; border: 1px solid currentColor; border-radius: 6px; background: none; color: inherit; cursor: pointer">Try Again</button></div>';
+          root.querySelector('button').onclick = function() { location.reload(); };
+          window.addEventListener('online', function() { location.reload(); });
+        }
+        window.addEventListener('error', function(e) {
+          var t = e.target;
+          if (window.__crmStarted || !t || t.tagName !== 'SCRIPT' || t.type !== 'module') return;
+          var tries = 2;
+          try {
+            tries = Number(sessionStorage.getItem(KEY)) || 0;
+            sessionStorage.setItem(KEY, String(tries + 1));
+          } catch (err) {}
+          if (tries < 2 && navigator.onLine) setTimeout(function() { location.reload(); }, 1000 * (tries + 1));
+          else offerRetry();
+        }, true);
+        setTimeout(offerRetry, 30000);
+      })();
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><p style="font: 14px/1.5 system-ui, sans-serif; text-align: center; margin-top: 40vh">Loading…</p></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -313,6 +313,16 @@ Dropdown lists remain in `practice_configs`.
 * `holder_phone` stays in the database but is no longer shown or asked.
 * The client is optional and can be any name; nothing is added to Clients. A client or a holder name is needed, so the entry can be found again.
 
+## 6m. Invoice services, client accounts, loading (24 Dec 2026)
+
+* **Which account belongs to a client** (`findDebtorForClient`, `findClientForDebtor` in `utils/debtors.ts`): the saved link decides only when the account is not clearly somebody else's. An old fault let new clients overwrite older ones, which left accounts linked to the wrong client; their invoices then showed another account's outstanding (often ₹0). Pass `clients` / `debtors` when they are known.
+* **Services on an invoice** (`utils/invoiceStats.ts`): each line is counted under its own service. Only a line that names no work ("Professional fees") takes the invoice's description. `expensesByService` does the same for out-of-pocket expenses, `invoicePart` gives one service's share.
+* **Invoices page**: with a service chosen, the rows and cards show only that service's work, fees and expenses. Due, Collected and Still to collect are for the whole invoice. Pressing the fees or expenses card steps through the services billed in the chosen period.
+* **New invoice**: the first line and amount come from the templates in Settings (`startingServiceLine`): GST for clients with GST work, income tax for the others. It follows the chosen client until it is edited. Nothing of the invoice opened before is kept.
+* **Invoice copies**: Settings → Backup & Import has the folder choice and a guide. Saving to a folder is for administrators only.
+* **Loading**: when the connection drops while the app downloads, `index.html` tries again twice and then shows a message with a button, instead of an empty page. `ErrorBoundary` shows a message when a screen fails. `vercel.json` no longer answers a missing file in `/assets/` with the home page.
+* Tests: `tests/unit/accounts.test.ts`.
+
 ## 7. Known gaps / next steps
 * Bulk delete, and undo for deletes (use Archive when in doubt).
 * `src/utils/whatsapp.ts`: only `sendToGroup` is used; the other helpers are unused.

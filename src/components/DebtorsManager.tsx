@@ -279,7 +279,7 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
 
     // 3b. Client Directory Link Filter
     if (clientLinkFilter !== 'all') {
-      const hasClient = Boolean(findClientForDebtor(clients, d));
+      const hasClient = Boolean(findClientForDebtor(clients, d, debtors));
       if (clientLinkFilter === 'linked' && !hasClient) return false;
       if (clientLinkFilter === 'unlinked' && hasClient) return false;
     }
@@ -527,7 +527,7 @@ export const DebtorsManager: React.FC<DebtorsManagerProps> = ({
   // ----------------------------------------------------------- render
   const hasData = debtors.length > 0;
   const unsyncedClientsCount = useMemo(
-    () => clients.filter((c) => c.status !== 'Archived' && !findDebtorForClient(debtors, c)).length,
+    () => clients.filter((c) => c.status !== 'Archived' && !findDebtorForClient(debtors, c, clients)).length,
     [clients, debtors]
   );
 

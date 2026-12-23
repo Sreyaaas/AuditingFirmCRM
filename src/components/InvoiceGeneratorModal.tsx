@@ -21,7 +21,10 @@ import html2pdf from 'html2pdf.js';
 import { allowInvoiceFolder, chooseInvoiceFolder, folderSavingSupported, forgetInvoiceFolder, getInvoiceFolder, writeToFolder } from '../utils/invoiceFolder';
 import { Client, DebtorRecord, OfficeBillingEntry, StaffMember } from '../types/crm';
 import { NewClientModal } from './NewClientModal';
-import { AppPreferences, DEFAULT_INVOICE_EXPENSE_TEMPLATES, DEFAULT_INVOICE_SERVICE_TEMPLATES, FirmProfileSettings } from '../services/firmConfigService';
+import { AppPreferences, DEFAULT_INVOICE_EXPENSE_TEMPLATES, DEFAULT_INVOICE_SERVICE_TEMPLATES,
+  startingServiceLine,
+  FirmProfileSettings,
+} from '../services/firmConfigService';
 import { numberToWordsINR } from '../utils/numberToWords';
 import { sendToIndividual, sendToGroup, cleanWhatsAppPhone, dispatchAppToast, getClientPhoneOptions, PhoneRecipientOption } from '../utils/whatsapp';
 import { Button, IconButton, Input, Modal, Segmented, Select, formatINR, cn } from './ui';
@@ -103,6 +106,8 @@ export interface InvoiceLineItem {
 }
 
 export interface InvoiceGeneratorModalProps {
+  /** Saving PDFs in a folder on this computer: administrators only. */
+  canUseFolder?: boolean;
   isOpen: boolean;
   onClose: () => void;
   initialClient?: Client | DebtorRecord | null;
@@ -174,8 +179,10 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   onAddClient,
   preferences,
   firmProfile,
+  canUseFolder = true,
   onRecordBilling,
 }) => {
+  const folderAvailable = canUseFolder && folderSavingSupported();
   const todayStr = useMemo(() => localIsoDate(), []);
 
   // Form State
@@ -199,9 +206,20 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
   const [dateOfIssue, setDateOfIssue] = useState<string>(todayStr);
 
   // Line Items
-  const [services, setServices] = useState<InvoiceLineItem[]>([
-    { id: 'srv-1', description: 'Professional fees for GST Compliance & Return Filing', amount: 5000, sacCode: '998231' },
-  ]);
+  const serviceTemplates = useMemo(
+    () => (preferences?.invoiceServiceTemplates && preferences.invoiceServiceTemplates.length > 0
+      ? preferences.invoiceServiceTemplates
+      : DEFAULT_INVOICE_SERVICE_TEMPLATES),
+    [preferences?.invoiceServiceTemplates]
+  );
+  const [services, setServices] = useState<InvoiceLineItem[]>([]);
+  /** The line filled in for the user. While it is untouched, choosing a client may replace it. */
+  const suggestedRef = useRef<InvoiceLineItem | null>(null);
+  const suggestLine = (client?: Client | null) => {
+    const line: InvoiceLineItem = { id: `srv-${Date.now()}`, itemType: 'service', ...startingServiceLine(serviceTemplates, client) };
+    suggestedRef.current = line;
+    setServices([line]);
+  };
 
   const [expenses, setExpenses] = useState<InvoiceLineItem[]>([]);
 
@@ -237,7 +255,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
     setInvoiceNumber(defaultInvoiceNo);
     setDateOfIssue(prefillBilling?.date || todayStr);
     setFolderOnSave(true);
-    void getInvoiceFolder().then(setFolder);
+    if (folderAvailable) void getInvoiceFolder().then(setFolder);
+    else setFolder(null);
+    suggestedRef.current = null;
 
     if (prefillBilling) {
       setClientName(prefillBilling.clientName);
@@ -438,6 +458,8 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
     setSpotPayMode('UPI');
     setSpotBankAccount('Office BOB');
     setSpotPayRef('');
+    // Every new invoice starts clean: nothing of the invoice opened before may stay behind.
+    setExpenses([]);
 
     if (initialClient) {
       const isClientObj = 'tradeName' in initialClient;
@@ -459,20 +481,9 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
         setPhone(matchedClient.phone || '');
         setGstin(matchedClient.gstin || '');
         setCity(matchedClient.city || '');
-        if (matchedClient.monthlyAuditFee && matchedClient.monthlyAuditFee > 0) {
-          setServices([
-            {
-              id: `srv-${Date.now()}`,
-              description: matchedClient.isRecurringGST
-                ? 'Professional fees for Monthly GST Compliance & Filings'
-                : 'Professional fees for Annual Income Tax & Accounting',
-              amount: matchedClient.monthlyAuditFee,
-              sacCode: '998231',
-              itemType: 'service',
-            },
-          ]);
-        }
+        suggestLine(matchedClient);
       } else {
+        suggestLine();
         setSelectedClientId('');
         setPhone('');
         setGstin('');
@@ -485,7 +496,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
           findDebtorForBilling(debtors, clients, { clientId: initialClient.clientId, clientName: initialClient.clientName }) ||
           initialClient
         : findDebtorForBilling(debtors, clients, { clientId: initialClient.id, clientName: initialClient.tradeName }) ||
-          findDebtorForClient(debtors, initialClient);
+          findDebtorForClient(debtors, initialClient, clients);
 
       if (matchedDebtor && matchedDebtor.currentBalance > 0) {
         loadBalance(matchedDebtor.currentBalance);
@@ -502,10 +513,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       setCity('');
       loadBalance(0);
       setIncludeOutstanding(false);
-      setServices([
-        { id: `srv-${Date.now()}`, description: 'Professional fees for Accounting & Tax Services', amount: 5000, sacCode: '998231', itemType: 'service' },
-      ]);
-      setExpenses([]);
+      suggestLine();
       setAdvanceReceived(0);
     }
   }, [isOpen, initialClient, prefillBilling]);
@@ -544,24 +552,10 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
       setCity(matchedClient.city || '');
 
       // DO NOT overwrite services if user has already entered custom line items
-      const hasCustomServices =
-        services.length > 1 || (services.length === 1 && services[0].description.trim() !== '');
+      const untouched = services.length === 1 && (services[0] === suggestedRef.current || (!services[0].description.trim() && !services[0].amount));
+      if (untouched && !prefillBilling) suggestLine(matchedClient);
 
-      if (!hasCustomServices && matchedClient.monthlyAuditFee && matchedClient.monthlyAuditFee > 0) {
-        setServices([
-          {
-            id: `srv-${Date.now()}`,
-            description: matchedClient.isRecurringGST
-              ? 'Professional fees for Monthly GST Compliance & Filings'
-              : 'Professional fees for Income Tax & Accounting',
-            amount: matchedClient.monthlyAuditFee,
-            sacCode: '998231',
-            itemType: 'service',
-          },
-        ]);
-      }
-
-      const matchedDeb = findDebtorForClient(debtors, matchedClient);
+      const matchedDeb = findDebtorForClient(debtors, matchedClient, clients);
       const balance = matchedDeb ? Math.max(0, Number(matchedDeb.currentBalance) || 0) : 0;
       loadBalance(balance);
       setIncludeOutstanding(balance > 0);
@@ -587,13 +581,6 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
     const num = Number(cleanVal);
     return isNaN(num) ? 0 : num;
   };
-
-  const serviceTemplates = useMemo(
-    () => (preferences?.invoiceServiceTemplates && preferences.invoiceServiceTemplates.length > 0
-      ? preferences.invoiceServiceTemplates
-      : DEFAULT_INVOICE_SERVICE_TEMPLATES),
-    [preferences?.invoiceServiceTemplates]
-  );
 
   const handleUpdateService = (id: string, field: 'description' | 'amount' | 'sacCode' | 'month', value: any) => {
     setServices((prev) =>
@@ -1200,7 +1187,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
           </Button>
 
           <div className="flex items-center gap-2 flex-wrap justify-end">
-            {folderSavingSupported() && (
+            {folderAvailable && (
               <Button variant="secondary" icon={FolderDown} onClick={handleSaveToFolder} disabled={isSaving} title={folder ? `Save the PDF in ${folder.name}` : 'Choose a folder and save the PDF there'}>
                 Save to Folder
               </Button>
@@ -1674,7 +1661,7 @@ export const InvoiceGeneratorModal: React.FC<InvoiceGeneratorModalProps> = ({
             </div>
 
             {/* Folder for invoice PDFs */}
-            {folderSavingSupported() && (
+            {folderAvailable && (
               <div className="p-2.5 rounded-md border border-line bg-subtle space-y-1.5">
                 {folder ? (
                   <>

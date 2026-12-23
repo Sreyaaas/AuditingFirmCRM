@@ -9,10 +9,10 @@ export type InvoiceService = (typeof INVOICE_SERVICES)[number];
 export const serviceOf = (text?: string): InvoiceService => {
   const s = (text || '').toLowerCase();
   if (/audit|3c[abd]/.test(s)) return 'Audit';
-  if (/\btds\b|\btcs\b|24q|26q|27q/.test(s)) return 'TDS';
+  if (/\btds\b|\btcs\b|24q|26q|27q|lower deduction/.test(s)) return 'TDS';
   if (/gst|cmp-?\s?08|\biff\b|qrmp/.test(s)) return 'GST';
   if (/\bitr\b|itr-?\d|income\s*tax|\btax return\b/.test(s)) return 'Income Tax';
-  if (/\broc\b|\bmca\b|aoc|mgt|dpt|incorporat|\bdir-?\d/.test(s)) return 'ROC';
+  if (/\broc\b|\bmca\b|aoc|mgt|dpt|incorporat|\bdir-?\d|\bdin\b|director/.test(s)) return 'ROC';
   if (/account|book\s?keep|\bmis\b/.test(s)) return 'Accounting';
   return 'Other';
 };
@@ -20,6 +20,13 @@ export const serviceOf = (text?: string): InvoiceService => {
 /** 'YYYY-MM' the invoice belongs to: its date, or its register month for old imported rows. */
 export const invoiceMonthOf = (b: Pick<OfficeBillingEntry, 'date' | 'period'>): string =>
   /^\d{4}-\d{2}/.test(b.date || '') ? b.date.slice(0, 7) : /^\d{4}-\d{2}$/.test(b.period || '') ? b.period! : '';
+
+/** A line that does not say what the work was ("Professional fees"). */
+const isUnnamedLine = (text?: string): boolean => /^(professional\s+(fees?|charges?|services?)|fees?|services?)?$/i.test((text || '').trim());
+
+/** The service of one fee line. Only a line that names no work takes the invoice's description. */
+const lineService = (description: string | undefined, b: OfficeBillingEntry): InvoiceService =>
+  isUnnamedLine(description) ? serviceOf(b.natureOfService) : serviceOf(description);
 
 /** Professional fees on an invoice split by service; an invoice can cover several. */
 export const feesByService = (b: OfficeBillingEntry): Partial<Record<InvoiceService, number>> => {
@@ -30,15 +37,53 @@ export const feesByService = (b: OfficeBillingEntry): Partial<Record<InvoiceServ
   if (lines.length === 0 || Math.abs(sum - fee) > 0.5) return fee ? { [serviceOf(b.natureOfService)]: fee } : {};
   const out: Partial<Record<InvoiceService, number>> = {};
   for (const l of lines) {
-    const direct = serviceOf(l.description);
-    const svc = direct === 'Other' ? serviceOf(b.natureOfService) : direct;
+    const svc = lineService(l.description, b);
     out[svc] = (out[svc] || 0) + Number(l.amount);
   }
   return out;
 };
 
+/**
+ * Out-of-pocket expenses split by service. An expense that names no service ("Challan payment")
+ * belongs to the work on its invoice when that is all of one kind, and is "Other" when it is not.
+ */
+export const expensesByService = (b: OfficeBillingEntry): Partial<Record<InvoiceService, number>> => {
+  const total = Number(b.oopExpenses) || 0;
+  if (!total) return {};
+  const work = Object.keys(feesByService(b)) as InvoiceService[];
+  const usual: InvoiceService = work.length === 1 ? work[0] : work.length === 0 ? serviceOf(b.natureOfService) : 'Other';
+  const lines = (b.lineItems || []).filter((l) => l.itemType === 'expense' && Number(l.amount));
+  const sum = lines.reduce((n, l) => n + Number(l.amount), 0);
+  if (lines.length === 0 || Math.abs(sum - total) > 0.5) return { [usual]: total };
+  const out: Partial<Record<InvoiceService, number>> = {};
+  for (const l of lines) {
+    const direct = serviceOf(l.description);
+    const svc = direct === 'Other' ? usual : direct;
+    out[svc] = (out[svc] || 0) + Number(l.amount);
+  }
+  return out;
+};
+
+const hasFeeFor = (b: OfficeBillingEntry, service: InvoiceService): boolean => {
+  const fees = feesByService(b);
+  return service in fees || (!Object.keys(fees).length && serviceOf(b.natureOfService) === service);
+};
+
 export const invoiceHasService = (b: OfficeBillingEntry, service: InvoiceService | 'all'): boolean =>
-  service === 'all' || service in feesByService(b) || (!Object.keys(feesByService(b)).length && serviceOf(b.natureOfService) === service);
+  service === 'all' || hasFeeFor(b, service) || service in expensesByService(b);
+
+/** What an invoice shows for one service: its own fees, expenses and work, without the other services on it. */
+export const invoicePart = (b: OfficeBillingEntry, service: InvoiceService | 'all'): { fees: number; expenses: number; work: string } => {
+  const whole = { fees: Number(b.professionalIncome) || 0, expenses: Number(b.oopExpenses) || 0, work: b.natureOfService || 'Professional fees' };
+  if (service === 'all') return whole;
+  const fees = feesByService(b)[service] || 0;
+  const expenses = expensesByService(b)[service] || 0;
+  if (fees === whole.fees && expenses === whole.expenses) return whole;
+  const named = (b.lineItems || [])
+    .filter((l) => (l.itemType === 'expense' ? !fees && serviceOf(l.description) === service : Number(l.amount) && lineService(l.description, b) === service))
+    .map((l) => [l.description?.trim(), l.month?.trim() ? `(${l.month.trim()})` : ''].filter(Boolean).join(' '));
+  return { fees, expenses, work: Array.from(new Set(named.filter(Boolean))).join(', ') || whole.work };
+};
 
 export interface MonthRange {
   from: string;
@@ -64,13 +109,13 @@ export interface InvoiceTotals {
   collected: number;
   outstanding: number;
   drafts: number;
-  byService: { service: InvoiceService; fees: number; count: number }[];
+  byService: { service: InvoiceService; fees: number; expenses: number; count: number }[];
 }
 
 /** Totals for a set of invoices. Drafts are counted but not added: they are not billed yet. */
 export const invoiceTotals = (list: OfficeBillingEntry[]): InvoiceTotals => {
   const t: InvoiceTotals = { count: 0, fees: 0, expenses: 0, billed: 0, collected: 0, outstanding: 0, drafts: 0, byService: [] };
-  const services = new Map<InvoiceService, { fees: number; count: number }>();
+  const services = new Map<InvoiceService, { fees: number; expenses: number; count: number }>();
   for (const b of list) {
     if (isDraftInvoice(b)) {
       t.drafts += 1;
@@ -83,9 +128,11 @@ export const invoiceTotals = (list: OfficeBillingEntry[]): InvoiceTotals => {
     // An advance can be larger than the invoice; only the part that settles it is counted.
     t.collected += Math.min(invoiceTotalOf(b), invoicePaidOf(b) + (Number(b.advanceReceived) || 0));
     t.outstanding += invoiceBalanceDueOf(b);
-    for (const [svc, fee] of Object.entries(feesByService(b)) as [InvoiceService, number][]) {
-      const cur = services.get(svc) || { fees: 0, count: 0 };
-      services.set(svc, { fees: cur.fees + fee, count: cur.count + 1 });
+    const fees = feesByService(b);
+    const expenses = expensesByService(b);
+    for (const svc of new Set([...Object.keys(fees), ...Object.keys(expenses)] as InvoiceService[])) {
+      const cur = services.get(svc) || { fees: 0, expenses: 0, count: 0 };
+      services.set(svc, { fees: cur.fees + (fees[svc] || 0), expenses: cur.expenses + (expenses[svc] || 0), count: cur.count + 1 });
     }
   }
   const r = (n: number) => Math.round(n * 100) / 100;
@@ -96,7 +143,7 @@ export const invoiceTotals = (list: OfficeBillingEntry[]): InvoiceTotals => {
     billed: r(t.billed),
     collected: r(t.collected),
     outstanding: r(t.outstanding),
-    byService: Array.from(services, ([service, v]) => ({ service, fees: r(v.fees), count: v.count })).sort((a, b) => b.fees - a.fees),
+    byService: Array.from(services, ([service, v]) => ({ service, fees: r(v.fees), expenses: r(v.expenses), count: v.count })).sort((a, b) => b.fees - a.fees),
   };
 };
 
@@ -154,7 +201,7 @@ export const invoiceCoversWork = (b: OfficeBillingEntry, work: { clientId?: stri
   if (!sameClient) return false;
   const text = [b.natureOfService, b.filingMonth, ...(b.lineItems || []).map((l) => l.description)].join(' ').toLowerCase();
   const kind = serviceOf(work.service);
-  if (kind === 'Other' ? !text.includes(work.service.toLowerCase().split(/[\s(]/)[0]) : !invoiceHasService(b, kind)) return false;
+  if (kind === 'Other' ? !text.includes(work.service.toLowerCase().split(/[\s(]/)[0]) : !hasFeeFor(b, kind)) return false;
 
   const month = periodToMonthKey(work.period);
   if (month) {

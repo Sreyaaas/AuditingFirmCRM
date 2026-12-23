@@ -178,37 +178,58 @@ export const setDebtorBalance = (
 export const normalizeEntityName = (value?: string): string =>
   (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
-/** Finds the matching DebtorRecord for a Client (by clientId, id, tradeName, or legal name). */
-export const findDebtorForClient = (
-  debtors: DebtorRecord[],
-  client: Pick<Client, 'id' | 'name' | 'tradeName'> | null | undefined
-): DebtorRecord | undefined => {
-  if (!client) return undefined;
-  const byId = debtors.find((d) => (d.clientId && d.clientId === client.id) || d.id === client.id);
-  if (byId) return byId;
-  const nTrade = normalizeEntityName(client.tradeName);
-  const nName = normalizeEntityName(client.name);
-  return debtors.find((d) => {
-    const dn = normalizeEntityName(d.clientName);
-    return (nTrade && dn === nTrade) || (nName && dn === nName);
-  });
+type NamedClient = Pick<Client, 'id' | 'name' | 'tradeName'>;
+
+const sameParty = (accountName: string, client: NamedClient): boolean => {
+  const dn = normalizeEntityName(accountName);
+  return Boolean(dn) && (dn === normalizeEntityName(client.tradeName) || dn === normalizeEntityName(client.name));
 };
 
-/** Finds the matching Client for a DebtorRecord (by clientId, tradeName, or legal name). */
+/**
+ * Finds the account of a client. The saved link decides, unless it points at an account that is
+ * clearly somebody else's while the client has an account under its own name. (In December 2026 new
+ * clients overwrote older ones, which left accounts linked to the wrong client.) Pass `clients`
+ * when they are known, so an account belonging to another client can be recognised.
+ */
+export const findDebtorForClient = (
+  debtors: DebtorRecord[],
+  client: NamedClient | null | undefined,
+  clients: NamedClient[] = []
+): DebtorRecord | undefined => {
+  if (!client) return undefined;
+  const linked = debtors.filter((d) => (d.clientId && d.clientId === client.id) || d.id === client.id);
+  const own = linked.find((d) => sameParty(d.clientName, client));
+  if (own) return own;
+  const named =
+    debtors.find((d) => normalizeEntityName(client.tradeName) && normalizeEntityName(d.clientName) === normalizeEntityName(client.tradeName)) ||
+    debtors.find((d) => sameParty(d.clientName, client));
+  if (linked.length === 0) return named;
+  const othersAccount = clients.some((c) => c.id !== client.id && sameParty(linked[0].clientName, c));
+  // No account in this client's name: keep the link (the name may be misspelt), but never use another client's account.
+  if (!named) return othersAccount ? undefined : linked[0];
+  // Both exist: an account called something else, and one with the client's exact name.
+  const owner = named.clientId ? clients.find((c) => c.id === named.clientId) : undefined;
+  if (!owner || !sameParty(named.clientName, owner)) return named;
+  // The named account is properly held by another client of the same name.
+  return othersAccount ? named : linked[0];
+};
+
+/** Finds the client an account belongs to. Pass `debtors` to ignore a link to a client whose own account is another one. */
 export const findClientForDebtor = (
   clients: Client[],
-  debtor: Pick<DebtorRecord, 'id' | 'clientId' | 'clientName'> | null | undefined
+  debtor: Pick<DebtorRecord, 'id' | 'clientId' | 'clientName'> | null | undefined,
+  debtors?: DebtorRecord[]
 ): Client | undefined => {
   if (!debtor) return undefined;
-  if (debtor.clientId) {
-    const byId = clients.find((c) => c.id === debtor.clientId);
-    if (byId) return byId;
+  const linked = debtor.clientId ? clients.find((c) => c.id === debtor.clientId) : undefined;
+  if (linked && sameParty(debtor.clientName, linked)) return linked;
+  const named = clients.find((c) => sameParty(debtor.clientName, c));
+  if (named) return named;
+  if (linked && debtors) {
+    const own = findDebtorForClient(debtors, linked, clients);
+    if (own && own.id !== debtor.id) return undefined;
   }
-  const dn = normalizeEntityName(debtor.clientName);
-  if (!dn) return undefined;
-  return clients.find(
-    (c) => normalizeEntityName(c.tradeName) === dn || normalizeEntityName(c.name) === dn
-  );
+  return linked;
 };
 
 /** Resolves a DebtorRecord from billing data across IDs and name/tradeName aliases. */
@@ -224,7 +245,7 @@ export const findDebtorForBilling = (
   if (ref.clientId) {
     const client = clients.find((c) => c.id === ref.clientId);
     if (client) {
-      const matched = findDebtorForClient(debtors, client);
+      const matched = findDebtorForClient(debtors, client, clients);
       if (matched) return matched;
     }
     const byClientId = debtors.find((d) => d.clientId === ref.clientId || d.id === ref.clientId);
@@ -237,7 +258,7 @@ export const findDebtorForBilling = (
   const matchedClient = clients.find(
     (c) => normalizeEntityName(c.tradeName) === nTarget || normalizeEntityName(c.name) === nTarget
   );
-  return matchedClient ? findDebtorForClient(debtors, matchedClient) : undefined;
+  return matchedClient ? findDebtorForClient(debtors, matchedClient, clients) : undefined;
 };
 
 /** Checks whether an OfficeBillingEntry belongs to a Client or DebtorRecord. */

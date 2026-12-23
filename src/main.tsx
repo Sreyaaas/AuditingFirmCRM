@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 import { registerSW } from 'virtual:pwa-register';
 
@@ -9,6 +10,8 @@ declare const __APP_BUILD_ID__: string;
 declare global {
   interface Window {
     __crmUpdateReady?: boolean;
+    /** Set once the app is running; index.html stops watching for a failed download. */
+    __crmStarted?: boolean;
     __applyCrmUpdate?: () => Promise<void>;
   }
 }
@@ -87,8 +90,17 @@ window.__applyCrmUpdate = async () => {
   }, 300);
 };
 
+window.__crmStarted = true;
+try {
+  sessionStorage.removeItem('crm-load-tries');
+} catch {
+  /* storage unavailable */
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>
 );

@@ -32,6 +32,7 @@ import { OtherAssignmentsManager } from './components/OtherAssignmentsManager';
 import { MasterDataManager } from './components/MasterDataManager';
 import { MasterDataCategory, MasterDataRecord, TaskCategory } from './types/crm';
 import { Avatar, Button, Card, EmptyState, PageHeader } from './components/ui';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { sendToGroup } from './utils/whatsapp';
 import { ensureWeeklyDbBackup, takeDbBackup } from './services/backupService';
 
@@ -438,7 +439,7 @@ export function App() {
       const missingDebtors: DebtorRecord[] = [];
       for (const client of canSaveAccounts ? cl : []) {
         if (client.status === 'Archived' || excludedClients.has(client.id)) continue;
-        const existingDebtor = findDebtorForClient(debRollover.updated, client);
+        const existingDebtor = findDebtorForClient(debRollover.updated, client, cl);
         if (!existingDebtor) {
           missingDebtors.push(createDebtorFromClient(client, nextSNo++, pr, targetMonth, 0));
         }
@@ -1040,7 +1041,7 @@ export function App() {
     // Fee accounts can only be written by people who may edit fees; the rest are added when one of them signs in.
     if (!canEditFees) return persistedClient;
 
-    const existingDebtor = findDebtorForClient(debtors, persistedClient);
+    const existingDebtor = findDebtorForClient(debtors, persistedClient, clients);
     const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
 
     if (existingDebtor) {
@@ -1091,7 +1092,7 @@ export function App() {
 
     if (!canEditFees) return;
 
-    const matchedDebtor = findDebtorForClient(debtors, updatedClient);
+    const matchedDebtor = findDebtorForClient(debtors, updatedClient, clients);
     const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
     const staffName = staffList.find((s) => s.id === updatedClient.assignedStaffId)?.name ?? matchedDebtor?.assignedStaff ?? '';
 
@@ -1203,7 +1204,7 @@ export function App() {
 
       // Fee accounts can only be written by people who may edit fees; the rest are added when one of them signs in.
       if (!canEditFees) continue;
-      const existing = findDebtorForClient(accounts, client);
+      const existing = findDebtorForClient(accounts, client, clients);
       if (existing) {
         let next: DebtorRecord = { ...existing, clientId: client.id };
         if (outstanding > 0 && next.currentBalance !== outstanding) next = setDebtorBalance(next, outstanding, targetMonth);
@@ -1359,7 +1360,7 @@ export function App() {
     const d = debtors.find((x) => x.id === id);
     const res = await deleteDebtorFromDb(id);
     if (res.error) return showToast(res.error, true);
-    const matchedClient = d ? findClientForDebtor(clients, d) : undefined;
+    const matchedClient = d ? findClientForDebtor(clients, d, debtors) : undefined;
     if (matchedClient) {
       const excluded = readExcludedDebtorClients();
       excluded.add(matchedClient.id);
@@ -1484,7 +1485,7 @@ export function App() {
     const targetMonth = collectMonths(debtors).pop() || currentMonthKey();
     let nextSNo = debtors.reduce((max, d) => Math.max(max, d.sNo || 0), 0) + 1;
     const missing = activeClients
-      .filter((c) => !findDebtorForClient(debtors, c))
+      .filter((c) => !findDebtorForClient(debtors, c, clients))
       .map((c) => createDebtorFromClient(c, nextSNo++, staffList, targetMonth, 0));
 
     if (missing.length === 0) {
@@ -1565,7 +1566,7 @@ export function App() {
     // own last month, which can lag behind after a new month is started.
     const month = openRegisterMonth();
     const pay = { mode, bankAccount, reference };
-    const invoices = settleInvoices(billings, { debtor: record, client: findClientForDebtor(clients, record), clientName: record.clientName }, amount, pay, localIsoDate());
+    const invoices = settleInvoices(billings, { debtor: record, client: findClientForDebtor(clients, record, debtors), clientName: record.clientName }, amount, pay, localIsoDate());
     const res = await saveMoney([record], ([fresh]) => ({ accounts: [applyPayment(fresh, amount, month)], invoices }));
     if (res.error) {
       await reloadMoney();
@@ -1592,7 +1593,7 @@ export function App() {
     // Money beyond this invoice settles the client's other unpaid invoices.
     const others = settleInvoices(
       billings,
-      { debtor: account, client: findClientForDebtor(clients, account), clientName: invoice.clientName },
+      { debtor: account, client: findClientForDebtor(clients, account, debtors), clientName: invoice.clientName },
       own.left,
       pay,
       today,
@@ -1804,7 +1805,7 @@ export function App() {
     const others = beyondInvoice > 0
       ? settleInvoices(
           billings,
-          { debtor: account, client: findClientForDebtor(clients, account), clientName: billingData.clientName },
+          { debtor: account, client: findClientForDebtor(clients, account, debtors), clientName: billingData.clientName },
           beyondInvoice,
           { mode: spot?.mode, bankAccount: spot?.bankAccount, reference: spot?.reference },
           date,
@@ -2111,6 +2112,7 @@ export function App() {
               </div>
             )}
 
+            <ErrorBoundary resetKey={activeTab}>
             {activeTab === 'dashboard' && (
               <div className="space-y-6">
                 <OverviewStats
@@ -2521,6 +2523,7 @@ export function App() {
               ) : (
                 restricted('Settings are available to administrators only.')
               ))}
+            </ErrorBoundary>
           </div>
         </main>
       </div>
@@ -2568,7 +2571,7 @@ export function App() {
         task={selectedClient ? byPriorityFirst(monthlyTasks.filter((t) => t.clientId === selectedClient.id)) : null}
         itrFiling={selectedClient ? byPriorityFirst(combinedAnnualFilings.filter((i) => i.clientId === selectedClient.id || i.clientName === selectedClient.name)) : null}
         credentials={portalLogins}
-        debtor={selectedClient && canViewFees ? findDebtorForClient(debtors, selectedClient) || null : null}
+        debtor={selectedClient && canViewFees ? findDebtorForClient(debtors, selectedClient, clients) || null : null}
         staff={selectedClient ? staffList.find((s) => s.id === selectedClient.assignedStaffId) : null}
         tickets={tickets}
         staffList={staffList}
@@ -2673,6 +2676,7 @@ export function App() {
         entityTypes={practiceConfigs.entity_types}
         onAddClient={handleAddNewClient}
         preferences={invoicePreferences}
+        canUseFolder={isAdmin}
         firmProfile={firmProfile}
         onRecordBilling={canEditFees ? handleRecordBilling : undefined}
       />
@@ -2684,7 +2688,7 @@ export function App() {
           staffList={staffList}
           entityTypes={practiceConfigs.entity_types}
           clientToEdit={editingClient}
-          initialDebtorBalance={findDebtorForClient(debtors, editingClient)?.currentBalance ?? 0}
+          initialDebtorBalance={findDebtorForClient(debtors, editingClient, clients)?.currentBalance ?? 0}
           onUpdateClient={handleUpdateClient}
         />
       )}

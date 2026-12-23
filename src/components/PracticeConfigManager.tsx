@@ -15,6 +15,7 @@ import { ActivityLog, Client, DebtorRecord, GSTComplianceItem, ITRFiling, Master
 import { LIGHT_THEMES, DARK_THEMES } from '../types/themes';
 import { Badge, Button, Card, CardHeader, ConfirmDialog, Field, IconButton, Input, Label, Metric, MetricGrid, Modal, Segmented, Select, TableCard, Textarea, cn } from './ui';
 import { Toggle } from './EmployeeManagement';
+import { InvoiceFolderCard } from './InvoiceFolderCard';
 import { debtorSheets, downloadExcelBackup } from '../utils/dataExport';
 import {
   DbBackupSummary,
@@ -987,6 +988,7 @@ export const PracticeConfigManager: React.FC<PracticeConfigManagerProps> = ({
 
         {section === 'backup' && (
           <div className="space-y-6">
+            <InvoiceFolderCard />
             {(onImportMasterData || onImportDebtors) && (
               <Card>
                 <CardHeader

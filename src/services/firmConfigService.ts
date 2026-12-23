@@ -226,3 +226,20 @@ export const toWhatsAppNumber = (raw: string, countryCode = getStoredPreferences
   if (digits.length === 10) return `${countryCode}${digits}`;
   return digits;
 };
+
+/**
+ * The first line of a new invoice, always worded like the office's own templates so it is counted
+ * under the right service: GST for clients with regular GST work, income tax for the others.
+ */
+export const startingServiceLine = (
+  templates: InvoiceServiceTemplate[],
+  client?: { isRecurringGST?: boolean; gstin?: string; monthlyAuditFee?: number } | null
+): { description: string; sacCode: string; amount: number } => {
+  const id = !client || client.isRecurringGST || client.gstin ? 'tpl-gst' : 'tpl-itr';
+  const tpl = templates.find((t) => t.id === id) || DEFAULT_INVOICE_SERVICE_TEMPLATES.find((t) => t.id === id)!;
+  return {
+    description: tpl.description,
+    sacCode: tpl.sacCode ?? '998231',
+    amount: Number(client?.monthlyAuditFee) > 0 ? Number(client!.monthlyAuditFee) : tpl.defaultAmount || 0,
+  };
+};
